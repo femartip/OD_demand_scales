@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 from itertools import combinations
 from pathlib import Path
 import sys
@@ -262,8 +263,11 @@ if frozen is not None:
     assert frozen["metric"].eq(metric).all() and frozen["prompt_strategy"].eq(args.prompt_strategy).all()
     folds = []
 else:
-    folds = [(random_ids[train], random_ids[test]) for train, test in
-             KFold(n_splits=5, shuffle=True, random_state=config["seed"]).split(random_ids)]
+    # Each image's fold follows its id, not its position in the list, so runs covering slightly
+    # different images still hold out the same images and stay comparable across invocations.
+    fold_of = images.loc[random_ids, "image_id"].map(
+        lambda image_id: int(hashlib.sha256(f"{config['seed']}:{image_id}".encode()).hexdigest(), 16) % 5).to_numpy()
+    folds = [(random_ids[fold_of != fold], random_ids[fold_of == fold]) for fold in range(5)]
 
 rng = np.random.default_rng(config["seed"])
 cohorts = {name: np.flatnonzero(images["cohort"].eq(name)) for name in images["cohort"].unique()}
