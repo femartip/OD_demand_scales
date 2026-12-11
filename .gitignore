@@ -238,3 +238,4 @@ __marimo__/
 
 # Downloaded and prepared COCO-ReM annotations
 /outputs/datasets/
+outputs/annotations/v21/mllm_selection/v21_detection_zeroshot_dataset_gpt_difficulty.csv
