@@ -19,6 +19,7 @@ from annotators.prompts import load_decision_questions, load_llm_prompt
 # implements request(image_path) for one image; this script handles everything they share.
 MODELS = {"qwen3.8-27b-q5": ("llama_server", "bartowski/Qwen3.8-27B-GGUF"),
           "qwen3.5-397b-a17b-q5": ("llama_server", "unsloth/Qwen3.5-397B-A17B-GGUF"),
+          "qwen3.5-397b-a17b-openrouter": ("openrouter", "qwen/qwen3.5-397b-a17b"),
           "claude-sonnet-5-5": ("claude", "claude-sonnet-5-5"),
           "d1-2b": ("decision", "LiquidAI/d1-2B"),
           "gpt-6-luna-decisions": ("openai_decisions", "gpt-6-luna")}
@@ -33,6 +34,8 @@ parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--response-format", choices=("level", "json"), default="level", help="Store a single level in CSV (default) or dimension annotations in JSONL",)
 parser.add_argument("--max-samples", type=int, default=int(os.environ["MAX_SAMPLES"]) if "MAX_SAMPLES" in os.environ else None, help="Annotate only the first N manifest rows; by default annotate the whole partition",)
+parser.add_argument("--image-ids", type=Path, help="Restrict the partition to a CSV with an image_id column, e.g. a fixed repeat sample")
+parser.add_argument("--run-index", type=int, help="Resume a specific run (1 is the original, 2 is _run2, etc.)")
 parser.add_argument("--max-label-attempts", type=int, default=int(os.environ.get("MAX_LABEL_ATTEMPTS", 5)), )
 parser.add_argument("--overwrite", action="store_true", help="Replace this model's existing annotation file instead of resuming it", )
 parser.add_argument("--validate-prompt", action="store_true", help="Validate the configured prompt and examples without contacting the model",)
@@ -61,6 +64,13 @@ experiment_config = load_experiment_config(version)
 split_config = split_config_for_version(version)
 
 image_ids = load_manifest(args.partition, dataset, split_config)
+if args.run_index is not None and args.run_index < 1:
+  parser.error("--run-index must be positive")
+if args.image_ids:
+  selected = pd.read_csv(args.image_ids, dtype=str)["image_id"]
+  image_ids = image_ids[image_ids["image_id"].isin(selected)]
+  if image_ids.empty or len(image_ids) != len(selected):
+    parser.error("Expected unique image IDs from the selected dataset and partition")
 if max_samples is not None:
   if max_samples < 1:
     parser.error("--max-samples must be positive")
@@ -99,8 +109,10 @@ if args.temperature:
 # Repeating a configuration draws a new sample rather than continuing the old one: resume a file
 # that is still short of the manifest, otherwise write the next numbered run.
 destination_path = output_annotations_dir / f"{stem}.{extension}"
-run_index = 1
-while destination_path.is_file() and not args.overwrite:
+run_index = args.run_index or 1
+if run_index > 1:
+  destination_path = output_annotations_dir / f"{stem}_run{run_index}.{extension}"
+while args.run_index is None and destination_path.is_file() and not args.overwrite:
   if args.response_format == "json":
     done = sum(1 for record in read_json_annotations(destination_path).values() if record["annotation"] is not None)
   else:

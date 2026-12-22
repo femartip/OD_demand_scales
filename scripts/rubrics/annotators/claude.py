@@ -28,7 +28,7 @@ class Annotator:
   def params(self, image_path):
     media_type = "image/png" if image_path.suffix.lower() == ".png" else "image/jpeg"
     return {"model": self.model_id, "max_tokens": MAX_REASONING_TOKENS, "system": self.prompt.system_content, "thinking": {"type": "adaptive"},
-            "output_config": {"effort": "high", "format": {"type": "json_schema", "schema": self.schema}},
+            "output_config": {"effort": "xhigh", "format": {"type": "json_schema", "schema": self.schema}},
             "messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": media_type, "data": encode_image(image_path)}},
                                                       {"type": "text", "text": self.prompt.user_prompt}]}]}
 
