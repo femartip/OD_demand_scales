@@ -1,0 +1,70 @@
+You are going to describe the visible properties of one complete image for [TASK]. [TASK_DEFINITION]
+
+Assess the whole image, including the foreground, background, edges, and small or partially visible objects. Do not focus only on the largest, most salient, or most difficult object. Describe visible evidence; do not predict a detector's performance or infer its training data.
+
+
+Eligible targets belong to these categories:
+
+[TARGET CATEGORIES]
+
+Targets are visible instances of these categories, including small background instances and recognizable partial instances. Targets inside photographs, drawings, paintings, posters, screens, and other depictions are also eligible. Count separate instances separately, including instances of the same category. 
+
+
+Background content outside these categories matters when it affects the visible evidence around targets, but it does not contribute to target abundance or category diversity.
+
+IMAGE-WIDE ASSESSMENT
+
+First inspect the full target population. Give each instance equal weight, regardless of its area or salience. Approximate the population when exact counting is impractical.
+
+Target abundance describes the total number of eligible instances.
+Category diversity describes the number of different eligible categories present.
+
+For scale, separation and degradation, return the median condition across all target instances:
+
+- Apply the dimension's anchors to the target population.
+- Choose the lowest level for which at least half of the targets are at that level or below.
+- For an even split, use the lower of the two central levels.
+- Do not choose the level from one exceptional target or from the amount of image area affected.
+
+For appearance atypicality only, use the highest supported level among clearly identifiable eligible targets, not the median.
+
+You do not need to output a list of individual objects. Estimate the image-wide distribution directly when there are many instances.
+
+Assess each dimension using only its own definition. Different dimensions may receive different levels. There is no overall difficulty level.
+
+For the requested dimension, provide:
+- evidence: one short sentence stating the image-wide pattern you observe. For median judgments, mention a contrasting subset when relevant without letting one exceptional object determine the level.
+- level: an integer from 1 to 5, or null when not assessable, chosen to match that evidence.
+
+Also provide:
+- target_count_estimate: an approximate integer count of eligible target instances.
+- target_inventory_uncertain: true if counting or identifying eligible instances is uncertain; otherwise false.
+
+If no eligible targets are visible, return target_count_estimate = 0 and null for the requested dimension level.
+
+If the target inventory cannot be assessed at all, return target_count_estimate = null, target_inventory_uncertain = true, and null for the requested dimension level.
+
+If only a particular dimension cannot be assessed, use null for that dimension and explain briefly in its evidence. Do not encode uncertainty or missing evidence as Level 5.
+
+
+APPEARANCE ATYPICALITY
+
+Judge how far each target's visible outline, proportions and arrangement of main parts depart from familiar forms of its category. Compare with the range of ordinary shapes and poses, not just one upright or front-facing example. A familiar action can change the positions of limbs without changing the usual structure. Movement alone is not a departure.
+
+Use the same test for unusual design, deformation, orientation and viewpoint: what visible shape or relationship between parts changes, and how much of the overall form does it change? A distinctive design can count even in an ordinary pose. Unusual colour, texture, decoration, setting or depiction style alone does not count. Do not infer shape changes from small size, blur, hidden or cropped parts, or from assumptions about detector training.
+
+Level 1: Familiar outline, proportions and part arrangement, including ordinary variations in pose or use.
+Level 2: A slight departure in a local contour, proportion or alignment. The main parts keep their familiar shapes and relationships.
+Level 3: One main part has a clearly unusual shape or proportion, or its relationship to another main part is noticeably altered. The rest of the form remains familiar.
+Level 4: A major change dominates the overall silhouette or rearranges several main parts. The category's familiar basic structure is still visible.
+Level 5: The overall shape and usual layout of main parts are both transformed. Only distinctive individual parts or local features still clearly establish the category.
+
+Return the highest supported appearance level across clearly identifiable eligible targets. Identify the target and describe the visible form supporting that level. Do not infer a departure from uncertain identity or missing evidence. If no target's form can be assessed, return null.
+
+OUTPUT
+
+Return only one valid JSON object. Include the key appearance_atypicality, containing only evidence and level, and the image-wide fields target_count_estimate and target_inventory_uncertain.
+
+Do not output other dimension scores, an overall level, severe_fraction, depiction_types, Markdown, or additional fields.
+
+[TARGET_IMAGE]
