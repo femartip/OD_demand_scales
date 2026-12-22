@@ -1,11 +1,23 @@
-# V60: atypicality of visible form
+# V22: frozen six-demand object detection rubric
 
 ## Freeze decision — 2026-12-22
 
-V60 is the frozen six-demand rubric. Use the [joint prompt](zero_shot_prompt_dimensions.txt)
-and [configuration](../../../configs/experiments/v60.toml) with JSON output.
-The [v21 schema](../21/annotation_schema.json) and COCO category list are
-shared inputs. The separate prompts are not the joint development protocol.
+V22 on `main` is the frozen rubric developed as v60 on `experimental`.
+The version numbers in the development results below refer to that branch.
+Use the [joint prompt](zero_shot_prompt_dimensions.txt) with the
+[JSON schema](annotation_schema.json) and [COCO categories](../../categories/coco.json).
+The joint prompt assigns all six ratings in one call. The individual prompts
+are available for separate assessment, not for combining into a joint run.
+
+- [Target abundance](zero_shot_prompt_target_abundance.txt)
+- [Target scale](zero_shot_prompt_target_scale.txt)
+- [Category diversity](zero_shot_prompt_category_diversity.txt)
+- [Instance separation](zero_shot_prompt_instance_separation.txt)
+- [Image degradation](zero_shot_prompt_image_degradation.txt)
+- [Appearance atypicality](zero_shot_prompt_appearance_atypicality.txt)
+
+The first five definitions and schema are unchanged from v21. Appearance
+atypicality now rates the most atypical identifiable target by visible form.
 
 Development used one local Qwen3.8-27B Q5_K_M annotator, f16 vision
 projector, temperature 0, seed 16, top-p 0.95, four workers, context
