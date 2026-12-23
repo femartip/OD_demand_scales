@@ -14,7 +14,6 @@ from common.experiment import (PARTITIONS, PROMPT_STRATEGIES, annotations_dir, f
 
 parser = argparse.ArgumentParser()
 parser.add_argument("version")
-parser.add_argument("task", choices=("detection", "localization"))
 parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--columns", nargs="+", default=["level"], help="Annotation columns, or dimensions for all configured levels")
@@ -22,30 +21,21 @@ parser.add_argument("--annotator", help="Select one annotator from merged annota
 args = parser.parse_args()
 
 version = str(args.version)
-task = args.task
 prompt_strategy = args.prompt_strategy
 strategy_display = "Zero-shot" if prompt_strategy == "zeroshot" else "Few-shot"
-figure_dir = figures_dir(version, args.partition)
+figure_dir = figures_dir(version, args.partition, args.annotator)
 figure_dir.mkdir(parents=True, exist_ok=True)
 annotation_dir = annotations_dir(version, args.partition)
 evaluation_dir = object_detection_root(args.partition)
 
 
-if task == "detection":
-    metric = "detection_quality"
-    display_name = "Object Detection"
-    color = "#FF6859"
-elif task == "localization":
-    metric = "localization_quality"
-    display_name = "Localization"
-    color = "skyblue"
-else:
-    print("Task must be 'localization' or 'detection'")
-    sys.exit(1)
+metric = "detection_quality"
+display_name = "Object Detection"
+color = "#FF6859"
 
 df = pd.read_csv(evaluation_dir / "detection_difficulty.csv", dtype={'image_id': object}, usecols=["dataset", "image_id", metric],)
 
-gpt_diff = pd.read_csv(annotation_dir / f"v{version}_{task}_{prompt_strategy}_dataset_gpt_difficulty.csv",dtype={'image_id': object},)
+gpt_diff = pd.read_csv(annotation_dir / f"v{version}_detection_{prompt_strategy}_dataset_gpt_difficulty.csv",dtype={'image_id': object},)
 
 
 if args.annotator:
@@ -78,7 +68,7 @@ if columns != ["level"]:
                     ax.set_ylabel("Images")
                 else:
                     ax.errorbar(range(1, 6), stats["mean"], yerr=1.96 * stats["sem"], marker="o", color=color, capsize=3)
-                    ax.set(ylabel=f"Mean {task} S", ylim=(0, 1))
+                    ax.set(ylabel="Mean detection S", ylim=(0, 1))
                 ax.set(title=column.removesuffix("_level").replace("_", " ").title(),
                        xticks=range(1, 6), xticklabels=[f"{level}\nn={count.loc[level]}" for level in range(1, 6)])
                 ax.title.set_fontsize(12)
@@ -89,8 +79,8 @@ if columns != ["level"]:
                 ax.set_visible(False)
             fig.suptitle(f"{display_name} / {cohort} / {plot}", fontsize=13)
             fig.tight_layout()
-            fig.savefig(figure_dir / f"v{version}_{task}_{prompt_strategy}_{cohort}_{suffix}_{plot}.pdf")
-            fig.savefig(figure_dir / f"v{version}_{task}_{prompt_strategy}_{cohort}_{suffix}_{plot}.png", dpi=160)
+            fig.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_{plot}.pdf")
+            fig.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_{plot}.png", dpi=160)
             plt.close(fig)
         fractions = [column for column in frame if column.endswith("_severe_fraction")]
         if fractions:
@@ -101,13 +91,13 @@ if columns != ["level"]:
                 bins = pd.cut(data[column], [0, 0.25, 0.5, 0.75, 1], include_lowest=True)
                 trend = data.groupby(bins, observed=True)[[column, metric]].mean()
                 ax.plot(trend[column], trend[metric], 'o-', color="#31005c")
-                ax.set(xlabel="Fraction at levels 4–5", ylabel=f"Mean {task} S", xlim=(0, 1), ylim=(0, 1),
+                ax.set(xlabel="Fraction at levels 4–5", ylabel="Mean detection S", xlim=(0, 1), ylim=(0, 1),
                        title=column.removesuffix("_severe_fraction").replace("_", " ").title())
             for ax in list(axes.flat)[len(fractions):]:
                 ax.set_visible(False)
             fig.suptitle(f"v{version} / {cohort}")
             fig.tight_layout()
-            fig.savefig(figure_dir / f"v{version}_{task}_{prompt_strategy}_{cohort}_{suffix}_severe_fractions.pdf")
+            fig.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_severe_fractions.pdf")
             plt.close(fig)
     sys.exit(0)
 
@@ -129,7 +119,7 @@ plt.xlabel('Level')
 plt.ylabel('Count')
 plt.title(f'{display_name} Demand-Level Distribution — {strategy_display} ({args.partition})')
 
-plt.savefig(figure_dir / f"v{version}_{task}_{prompt_strategy}_level_distribution.pdf")
+plt.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_level_distribution.pdf")
 
 
 grouped = df.groupby(['dataset', 'image_id'], as_index=False).mean()
@@ -161,6 +151,6 @@ plt.xlabel(f'{display_name} demand level')
 plt.ylabel(f'{display_name} quality')
 plt.title(f'Mean {display_name} Quality by Demand Level — {strategy_display} ({args.partition})')
 plt.legend()
-plt.savefig(figure_dir / f"v{version}_{task}_{prompt_strategy}_accuracy_curve.pdf")
+plt.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_accuracy_curve.pdf")
 
 plt.show()

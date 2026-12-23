@@ -14,7 +14,6 @@ from common.experiment import (PARTITIONS, PROMPT_STRATEGIES, annotations_dir, f
 
 parser = argparse.ArgumentParser()
 parser.add_argument("version")
-parser.add_argument("task", choices=("detection", "localization"))
 parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--columns", nargs="+", default=["level"], help="Annotation columns, or dimensions for all configured levels")
@@ -25,29 +24,21 @@ if args.compare_families and args.columns == ["level"]:
     parser.error("--compare-families requires dimension columns")
 
 version = str(args.version)
-task = args.task
 prompt_strategy = args.prompt_strategy
 strategy_display = "Zero-shot" if prompt_strategy == "zeroshot" else "Few-shot"
-figure_dir = figures_dir(version, args.partition)
+figure_dir = figures_dir(version, args.partition, args.annotator)
 figure_dir.mkdir(parents=True, exist_ok=True)
 annotation_dir = annotations_dir(version, args.partition)
 evaluation_dir = object_detection_root(args.partition)
 
 
 
-if task == "detection":
-    display_name = "Object Detection"
-    df = pd.read_csv(evaluation_dir / "detection_difficulty.csv", dtype={'image_id': object},usecols=["dataset", "image_id", "detection_quality", "model"],)
-    df = df.rename(columns={"detection_quality": "score"})
-elif task == "localization":
-    display_name = "Localization"
-    df = pd.read_csv(evaluation_dir / "detection_difficulty.csv", dtype={'image_id': object},usecols=["dataset", "image_id", "localization_quality", "model"],)
-    df = df.rename(columns={"localization_quality": "score"})
-else:
-    sys.exit(1)
+display_name = "Object Detection"
+df = pd.read_csv(evaluation_dir / "detection_difficulty.csv", dtype={'image_id': object},usecols=["dataset", "image_id", "detection_quality", "model"],)
+df = df.rename(columns={"detection_quality": "score"})
 
 
-gpt_diff = pd.read_csv(annotation_dir / f"v{version}_{task}_{prompt_strategy}_dataset_gpt_difficulty.csv",dtype={'image_id': object},)
+gpt_diff = pd.read_csv(annotation_dir / f"v{version}_detection_{prompt_strategy}_dataset_gpt_difficulty.csv",dtype={'image_id': object},)
 
 if args.annotator:
     gpt_diff = gpt_diff[gpt_diff["annotator"].eq(args.annotator)]
@@ -153,7 +144,7 @@ if columns != ["level"]:
                         label = model.removesuffix("-coco-torch")
                         ax.plot(trend.index, trend, marker=("o", "^")[index], linestyle=("-", "--")[index],
                                 markersize=3.5, linewidth=1.3, label=label, color=model_color)
-                ax.set(title=column.removesuffix("_level").replace("_", " ").title(), ylim=(0, 1), ylabel=f"Mean {task} S",
+                ax.set(title=column.removesuffix("_level").replace("_", " ").title(), ylim=(0, 1), ylabel="Mean detection S",
                        xticks=range(1, 6), xticklabels=[f"{level}\nn={count.get(level, 0)}" for level in range(1, 6)])
                 ax.title.set_fontsize(12)
                 ax.yaxis.label.set_size(10)
@@ -171,7 +162,7 @@ if columns != ["level"]:
             title = " + ".join(family_display_names[family] for family in families)
             fig.suptitle(f"{title} / {cohort}", fontsize=13)
             fig.tight_layout(rect=(0, 0 if spare else 0.1, 1, 0.97))
-            stem = f"v{version}_{group}_{task}_{prompt_strategy}_{cohort}_{'_'.join(args.columns)}_accuracy_curves"
+            stem = f"v{version}_{group}_detection_{prompt_strategy}_{cohort}_{'_'.join(args.columns)}_accuracy_curves"
             fig.savefig(figure_dir / f"{stem}.pdf")
             fig.savefig(figure_dir / f"{stem}.png", dpi=160)
             plt.close(fig)
@@ -207,5 +198,5 @@ for family, family_models in model_families.items():
     plt.ylabel(f'{display_name} quality')
     plt.title(f'{family_display_names[family]} {display_name} Quality by Demand Level — {strategy_display} ({args.partition})')
     plt.subplots_adjust(right=0.7)
-    plt.savefig(figure_dir / f"v{version}_{family}_{task}_{prompt_strategy}_accuracy_curves.pdf")
+    plt.savefig(figure_dir / f"v{version}_{family}_detection_{prompt_strategy}_accuracy_curves.pdf")
     plt.close()

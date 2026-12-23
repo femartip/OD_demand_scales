@@ -13,7 +13,6 @@ from common.experiment import (PARTITIONS,PROMPT_STRATEGIES,annotations_dir,load
 
 parser = argparse.ArgumentParser()
 parser.add_argument("version")
-parser.add_argument("task", choices=("detection", "localization"))
 parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--response-format", choices=("level", "json"), default="level")
@@ -21,7 +20,6 @@ parser.add_argument("--annotator", help="Select the annotator name used in the a
 args = parser.parse_args()
 
 version = str(args.version)
-task = args.task
 prompt_strategy = args.prompt_strategy
 
 folder_path = annotations_dir(version, args.partition)
@@ -31,11 +29,7 @@ excluded_datasets = []
 datasets = ["coco-2017", "voc-2007", "driving", "coco-rem"]
 split_config = split_config_for_version(version)
 
-# Annotation is done once per image with the detection task wording; both the
-# detection and localization analyses read that same shared file.
-annotation_task = "detection"
-extension = "jsonl" if args.response_format == "json" else "csv"
-csv_files = sorted(glob.glob(os.path.join(folder_path, f'v{version}_{annotation_task}_{prompt_strategy}_labelled_images_*.{extension}')))
+csv_files = sorted(glob.glob(os.path.join(folder_path, f'v{version}_detection_{prompt_strategy}_labelled_images_*.{extension}')))
 
 data_frames = []
 
@@ -48,7 +42,7 @@ for file in csv_files:
     if dataset is None:
         raise ValueError(f"Could not determine dataset from {file_name_with_extension}")
 
-    prefix = f"v{version}_{annotation_task}_{prompt_strategy}_labelled_images_{dataset}"
+    prefix = f"v{version}_detection_{prompt_strategy}_labelled_images_{dataset}"
     annotator = file_name.removeprefix(prefix).removeprefix("_") or "unspecified"
     if args.annotator and annotator != args.annotator:
         continue
@@ -87,7 +81,7 @@ for file in csv_files:
         data_frames.append(df)
 
 if not data_frames:
-    raise RuntimeError(f"No {annotation_task} annotation files found in {folder_path}")
+    raise RuntimeError(f"No detection annotation files found in {folder_path}")
 
 combined_df = pd.concat(data_frames, ignore_index=True)
 combined_df["partition"] = args.partition
@@ -106,4 +100,4 @@ if int(version) < 4:
 
 print(combined_df)
 
-combined_df.to_csv(folder_path / f"v{version}_{task}_{prompt_strategy}_dataset_gpt_difficulty.csv",index=False,)
+combined_df.to_csv(folder_path / f"v{version}_detection_{prompt_strategy}_dataset_gpt_difficulty.csv",index=False,)

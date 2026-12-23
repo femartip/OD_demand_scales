@@ -44,8 +44,8 @@ def normalize_label(dataset, label):
     return COCO_LABEL_ALIASES.get(label, label)
 
 
-# Per-detection outcome fields written by the two evaluation passes below.
-EVAL_FIELDS = ("mapped_detection","mapped_detection_id","mapped_detection_iou","localization","localization_id","localization_iou",)
+# Per-detection outcomes from class-aware matching.
+EVAL_FIELDS = ("mapped_detection", "mapped_detection_id", "mapped_detection_iou")
 
 
 def detection_key(detection):
@@ -75,12 +75,6 @@ def evaluate_with_fiftyone(data, dataset_name, ground_truth_field, iou_threshold
 
         dataset.evaluate_detections("predictions",gt_field=ground_truth_field,eval_key="mapped_detection",method="coco",iou=iou_threshold,classwise=True,compute_mAP=compute_map,progress=False,)
 
-        for sample in dataset.iter_samples(autosave=True, progress=False):
-            set_labels(sample, ground_truth_field, lambda _: "object")
-            set_labels(sample, "predictions", lambda _: "object")
-
-        dataset.evaluate_detections("predictions",gt_field=ground_truth_field,eval_key="localization",method="coco",iou=iou_threshold,classwise=True,compute_mAP=compute_map,progress=False,)
-
         counts_by_filepath = {}
         assignments_by_filepath = {}
         for sample in dataset.iter_samples(progress=False):
@@ -89,9 +83,6 @@ def evaluate_with_fiftyone(data, dataset_name, ground_truth_field, iou_threshold
                 "eval_coco_tp": sample.mapped_detection_tp,
                 "eval_coco_fp": sample.mapped_detection_fp,
                 "eval_coco_fn": sample.mapped_detection_fn,
-                "detection_tp": sample.localization_tp,
-                "detection_fp": sample.localization_fp,
-                "detection_fn": sample.localization_fn,
             }
             assignments = {}
             for field_name in (ground_truth_field, "predictions"):
@@ -108,9 +99,7 @@ def evaluate_with_fiftyone(data, dataset_name, ground_truth_field, iou_threshold
             sample.update(counts_by_filepath[path])
 
             # Retain which ground truth each prediction matched, and at what IoU, so that
-            # misses, misclassifications and spurious boxes can be separated later. These
-            # are added alongside the existing per-sample counts, which are unchanged, so
-            # aggregate_evaluation_results.py and the analysis scripts are unaffected.
+            # misses, misclassifications and spurious boxes can be separated later.
             assignments = assignments_by_filepath[path]
             for field_name in (ground_truth_field, "predictions"):
                 container = sample.get(field_name)
@@ -142,7 +131,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("dataset")
 parser.add_argument("--version",type=int,required=True,help="Experiment version",)
 parser.add_argument("--partition",required=True,choices=PARTITIONS,help="Experimental partition to evaluate",)
-parser.add_argument("--skip-existing",action="store_true",help="Skip predictions whose combined evaluation JSON already exists",)
+parser.add_argument("--skip-existing",action="store_true",help="Skip predictions whose evaluation JSON already exists",)
 parser.add_argument("--models",nargs="+",help="Only evaluate the specified model names",)
 args = parser.parse_args()
 
@@ -157,11 +146,13 @@ if args.models:
     files_list = [file_name for file_name in files_list if file_name in selected_files]
 
 for file_name in files_list:
-    output_file = file_name.replace("_predictions.json", "_detection_and_localization_evaluation.json")
-    output_path = os.path.join(directory_path, output_file)
-    if args.skip_existing and os.path.isfile(output_path):
-        print(f"Skipping existing result: {output_path}")
-        continue
+    model = file_name.removesuffix("_predictions.json")
+    output_file = f"{model}_detection_evaluation.json"
+    if args.skip_existing:
+        legacy_file = f"{model}_detection_and_localization_evaluation.json"
+        if any((directory_path / name).is_file() for name in (output_file, legacy_file)):
+            print(f"Skipping existing result for {model}")
+            continue
 
     with open(os.path.join(directory_path, file_name)) as json_file:
         data = json.load(json_file)
@@ -170,4 +161,4 @@ for file_name in files_list:
 
     save_json_to_folder(data, directory_path, output_file)
 
-print(f"Evaluations saved to {directory_path}, contains both localization and object detection!")
+print(f"Detection evaluations saved to {directory_path}")

@@ -20,6 +20,7 @@ from scipy.stats import rankdata
 from ionescu import fit_ionescu
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common.experiment import annotator_figure_dir
 from common.experiment import (PARTITIONS, PROMPT_STRATEGIES, REPO_ROOT, annotations_dir, baselines_dir, load_experiment_config, load_manifest, load_split_config, object_detection_root,split_config_for_version)
 
 
@@ -126,7 +127,6 @@ def interval(values):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("versions", nargs="+", help="Rubric versions and/or baseline names")
-parser.add_argument("task", choices=("detection", "localization"))
 parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--failure-thresholds", nargs="+", type=float, default=[0.25, 0.5, 0.75])
@@ -149,14 +149,15 @@ if args.predictor == "rf" and args.mappings is not None:
 auc_score = args.auc_score or ("prediction" if args.predictor in REGRESSORS else "level")
 if args.predictor in REGRESSORS and auc_score == "level":
     parser.error(f"{args.predictor} comparisons require --auc-score prediction")
-metric = f"{args.task}_quality"
-run_name = "_".join(f"v{v}" if v.isdigit() else v.replace(":", "-") for v in args.versions) + f"_{args.task}_{args.prompt_strategy}"
+metric = "detection_quality"
+run_name = "_".join(f"v{v}" if v.isdigit() else v.replace(":", "-") for v in args.versions) + f"_detection_{args.prompt_strategy}"
 if args.predictor != "isotonic" or args.features != ["levels"] or auc_score != "level":
     run_name += f"_{args.predictor}_{'_'.join(args.features)}_{auc_score}"
 if args.ablations:
     run_name += "_ablations"
 output_dir = REPO_ROOT / "outputs/analysis" / args.partition / run_name
-output_dir.mkdir(parents=True, exist_ok=True)
+figure_dir = annotator_figure_dir(output_dir, args.annotator)
+figure_dir.mkdir(parents=True, exist_ok=True)
 numeric = [v for v in args.versions if v.isdigit()]
 config = split_config_for_version(numeric[0]) if numeric else load_split_config()
 images = load_manifest(args.partition, split_config=config)
@@ -170,7 +171,6 @@ for entry in args.versions:
     version, _, requested = entry.partition(":")
     if version.isdigit():
         version, requested = entry, ""
-    # Detection and localization share the same image annotation.
     if version == "ionescu":
         if args.predictor != "ridge" or requested not in ("", "predicted_score"):
             parser.error("ionescu requires --predictor ridge and uses predicted_score")
@@ -452,10 +452,10 @@ for cohort in cohorts:
     fig, ax = plt.subplots(figsize=(7 if len(data) <= 3 else 2.5 * len(data), 4))
     ax.bar(x - 0.2, data["baseline_rmse"], width=0.4, color="lightgray", label="Detector-average baseline")
     ax.bar(x + 0.2, data["rmse"], width=0.4, color="#31005c", label="Rubric")
-    ax.set(xticks=x, xticklabels=[display(v) for v in data["version"]], ylabel=f"{args.task.capitalize()} S RMSE", title=cohort)
+    ax.set(xticks=x, xticklabels=[display(v) for v in data["version"]], ylabel="Detection S RMSE", title=cohort)
     ax.legend()
     fig.tight_layout()
-    fig.savefig(output_dir / f"{cohort}_rmse.pdf")
+    fig.savefig(figure_dir / f"{cohort}_rmse.pdf")
     plt.close(fig)
 
     fig, ax = plt.subplots(figsize=(7 if len(data) <= 3 else 2.5 * len(data), 4))
@@ -468,7 +468,7 @@ for cohort in cohorts:
     ax.set(xlabel="Failure definition: S < threshold", ylabel="Mean per-detector AUROC", ylim=(0, 1), title=cohort)
     ax.legend()
     fig.tight_layout()
-    fig.savefig(output_dir / f"{cohort}_auroc.pdf")
+    fig.savefig(figure_dir / f"{cohort}_auroc.pdf")
     plt.close(fig)
 
     # Only single-level predictors have an overall level distribution.
@@ -482,9 +482,9 @@ for cohort in cohorts:
             ax.boxplot([y[ids][level == l].mean(axis=1) for l in present], positions=present, showfliers=False)
             ax.set(xticks=range(1, 6), xticklabels=[f"{l}\nn={(level == l).sum()}" for l in range(1, 6)],
                    xlabel="Rubric level", title=f"{display(version)} / {cohort}", ylim=(0, 1))
-        axes[0, 0].set_ylabel(f"Mean {args.task} S across detectors")
+        axes[0, 0].set_ylabel("Mean detection S across detectors")
         fig.tight_layout()
-        fig.savefig(output_dir / f"{cohort}_levels.pdf")
+        fig.savefig(figure_dir / f"{cohort}_levels.pdf")
         plt.close(fig)
 
     fig, ax = plt.subplots(figsize=(7 if len(data) <= 3 else 2.5 * len(data), 4))
@@ -492,7 +492,7 @@ for cohort in cohorts:
     ax.axhline(0, color="gray", linestyle="--")
     ax.set(xticks=x, xticklabels=[display(v) for v in data["version"]], ylabel="MSE skill", title=cohort)
     fig.tight_layout()
-    fig.savefig(output_dir / f"{cohort}_skill.pdf")
+    fig.savefig(figure_dir / f"{cohort}_skill.pdf")
     plt.close(fig)
 
     for version in candidates:
@@ -507,7 +507,7 @@ for cohort in cohorts:
                title=f"{display(version)} / {cohort} / all detectors")
         ax.legend(fontsize=8)
         fig.tight_layout()
-        fig.savefig(output_dir / f"{cohort}_{version.replace(':', '_')}_predicted_vs_observed.pdf")
+        fig.savefig(figure_dir / f"{cohort}_{version.replace(':', '_')}_predicted_vs_observed.pdf")
         plt.close(fig)
 
 print(f"Saved evaluation to {output_dir}")

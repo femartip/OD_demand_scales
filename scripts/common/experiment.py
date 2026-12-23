@@ -94,9 +94,17 @@ def baselines_dir(partition):
     return REPO_ROOT / "outputs/baselines" / partition
 
 
-def figures_dir(version, partition):
+def annotator_figure_dir(base, annotator):
+    if not annotator:
+        return base
+    if annotator in {".", ".."} or Path(annotator).name != annotator:
+        raise ValueError("Annotator must be a single folder name")
+    return base / annotator
+
+
+def figures_dir(version, partition, annotator=None):
     validate_partition(partition)
-    return REPO_ROOT / "outputs/figures" / f"v{version}" / partition
+    return annotator_figure_dir(REPO_ROOT / "outputs/figures" / f"v{version}" / partition, annotator)
 
 
 def training_pool_size(split_config):

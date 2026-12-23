@@ -22,8 +22,7 @@ Each experiment configuration selects its zero-shot and/or few-shot prompt files
 Version 17 currently defines the new observable-demand rubric as a zero-shot prompt.
 
 Each image is annotated once using the object-detection task definition (tight
-bounding boxes plus category assignment). The same demand level is evaluated
-separately against localisation and class-aware detection performance.
+bounding boxes plus category assignment). Demand levels are evaluated against class-aware detection performance.
 
 Pipeline:
 1. Insert the object-detection task definition into the modified rubric.
@@ -90,7 +89,7 @@ or `locked_confirmation`; no partition is selected implicitly. Prediction-confid
 filtering uses each model's native default, except for the Hugging Face-backed D-FINE,
 RT-DETR-v2, and DETR models, whose FiftyOne wrapper otherwise retains every decoder
 query. These models use a confidence threshold of 0.5 by default, configurable with
-`--transformer-confidence-threshold`. Detection and localization matching use a common
+`--transformer-confidence-threshold`. Class-aware detection matching uses an
 IoU threshold of 0.5; this is a matching threshold, not a prediction-confidence threshold.
 
 Before running each model, the inference script clears the shared FiftyOne `predictions` field. Inference failures are fatal, and an output file is saved only after every sample has received a fresh prediction container. This prevents a failed model from inheriting the preceding model's predictions. A local compatibility shim also handles RF-DETR versions that expose COCO class names as a list while using sparse COCO category IDs.
@@ -115,13 +114,13 @@ Run or replace only selected models with `--models`. Do not combine this with `-
 poetry run python scripts/inference/get_predictions.py --version 16 --partition calibration --models rfdetr-nano-coco-torch rfdetr-small-coco-torch rfdetr-medium-coco-torch rfdetr-base-coco-torch rfdetr-large-coco-torch
 ```
 
-Generate both the class-aware detection and class-agnostic localization evaluations for each dataset. Each output is named `<model>_detection_and_localization_evaluation.json`:
+Generate class-aware detection evaluations for each dataset. New files are named `<model>_detection_evaluation.json`. `--skip-existing` and aggregation also recognize legacy combined evaluations. Aggregation prefers the new file when both exist:
 
 ```bash
 poetry run python scripts/evaluation/detection.py coco-rem --version 16 --partition calibration
 ```
 
-By default, these commands overwrite existing combined evaluations. Resume an interrupted evaluation run with:
+By default, evaluation overwrites detection-only files and leaves legacy files intact. Resume an interrupted evaluation run with:
 
 ```bash
 poetry run python scripts/evaluation/detection.py coco-rem --version 16 --partition calibration --skip-existing
@@ -142,8 +141,13 @@ poetry run python scripts/evaluation/aggregate_evaluation_results.py --version 1
 Detector predictions and evaluations are shared by all rubric versions and are written
 below `outputs/object_detection/coco-rem/<partition>/`. Rubric annotations and figures remain
 versioned under `outputs/annotations/coco-rem/v<version>/<partition>/` and
-`outputs/figures/coco-rem/v<version>/<partition>/`. These paths prevent reuse of
+`outputs/figures/v<version>/<partition>/`. These paths prevent reuse of
 metrics computed with the original annotations.
+
+With `--annotator NAME`, overall and family plots go into a `NAME/` subfolder
+of the figure directory. `evaluate_rubrics.py` likewise places plots under
+`outputs/analysis/<partition>/<run>/NAME/`, leaving tables and mappings in the
+run directory. Without `--annotator`, figure paths are unchanged.
 
 The repository-root `run_partition_pipeline.sh` runs inference, evaluation, MLLM
 annotation, aggregation, and all overall and per-family plots for COCO-ReM. Edit
@@ -193,9 +197,7 @@ The annotation script reads image IDs and paths from the selected global manifes
 third positional argument selects `zeroshot` or `fewshot`. It annotates the complete
 partition by default; use `--max-samples N` only for an explicit partial run. Existing
 valid rows are resumed unless `--overwrite` is passed. Strategy-specific filenames keep
-zero-shot and few-shot annotations separate. Shared annotations retain the
-`detection` filename prefix so existing detection labels can be resumed. No second
-localisation annotation pass is needed.
+zero-shot and few-shot annotations separate. The `detection` filename prefix is unchanged.
 
 ```bash
 poetry run python scripts/rubrics/llm-prompting.py coco-rem 17 zeroshot --partition calibration
@@ -210,50 +212,41 @@ poetry run python scripts/rubrics/llm-prompting.py coco-rem 19 zeroshot --partit
 
 ## Analysis and plots
 
-Prepare the shared COCO-ReM annotations for each task analysis:
-
-Both merge commands read the shared `detection` annotation files and write the
-task-specific tables expected by the plotting scripts. Historical localisation
-annotation files are no longer used by this workflow. The merge records the source
-dataset, so later analysis identifies images by both dataset and image ID. Rerun
-both merge commands before plotting existing results with shared annotations.
+Prepare the COCO-ReM detection annotations for plotting. The merge records the source
+dataset, so later analysis identifies images by both dataset and image ID.
 
 ```bash
-poetry run python scripts/analysis/merged_dataset_distribution.py 17 detection zeroshot --partition calibration
-poetry run python scripts/analysis/merged_dataset_distribution.py 17 localization zeroshot --partition calibration
+poetry run python scripts/analysis/merged_dataset_distribution.py 17 zeroshot --partition calibration
 ```
 
 Generate overall curves:
 ```bash
-poetry run python scripts/analysis/model_vs_gpt_difficulty.py 17 detection zeroshot --partition calibration
-poetry run python scripts/analysis/model_vs_gpt_difficulty.py 17 localization zeroshot --partition calibration
+poetry run python scripts/analysis/model_vs_gpt_difficulty.py 17 zeroshot --partition calibration
 ```
 
 Generate curves for every model family. Each family figure contains a separate
 curve for every available model size in that family:
 ```bash
-poetry run python scripts/analysis/permodel_vs_gpt_difficulty.py 17 detection zeroshot --partition calibration
-poetry run python scripts/analysis/permodel_vs_gpt_difficulty.py 17 localization zeroshot --partition calibration
+poetry run python scripts/analysis/permodel_vs_gpt_difficulty.py 17 zeroshot --partition calibration
 ```
 
 Compare rubric versions on predictive accuracy and failure detection:
 
 ```bash
-poetry run python scripts/analysis/evaluate_rubrics.py 16 17 18 detection zeroshot --partition calibration
+poetry run python scripts/analysis/evaluate_rubrics.py 16 17 18 zeroshot --partition calibration
 ```
 
 
-For v19, flatten the shared JSON annotations for both analysis tasks:
+For v19, flatten the detection JSON annotations:
 
 ```bash
-poetry run python scripts/analysis/merged_dataset_distribution.py 19 detection zeroshot --partition calibration --response-format json
-poetry run python scripts/analysis/merged_dataset_distribution.py 19 localization zeroshot --partition calibration --response-format json
+poetry run python scripts/analysis/merged_dataset_distribution.py 19 zeroshot --partition calibration --response-format json
 ```
 
 Compare the scalar rubrics with three v19 assessors on the same images and folds:
 
 ```bash
-poetry run python scripts/analysis/evaluate_rubrics.py 16 17 18 19 detection zeroshot --partition calibration --predictor ridge --features levels abundance-and-scale levels-and-fractions
+poetry run python scripts/analysis/evaluate_rubrics.py 16 17 18 19 zeroshot --partition calibration --predictor ridge --features levels abundance-and-scale levels-and-fractions
 ```
 
 
@@ -289,5 +282,5 @@ Score baselines and rubrics with the same assessor:
 
 ```bash
 poetry run python scripts/analysis/evaluate_rubrics.py 19 mllm_count:log_count mllm_direct ionescu ic9600 \
-  detection zeroshot --partition calibration --predictor ridge --features levels abundance-and-scale
+  zeroshot --partition calibration --predictor ridge --features levels abundance-and-scale
 ```
