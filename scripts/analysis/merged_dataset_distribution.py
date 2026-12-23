@@ -29,6 +29,7 @@ excluded_datasets = []
 datasets = ["coco-2017", "voc-2007", "driving", "coco-rem"]
 split_config = split_config_for_version(version)
 
+extension = "jsonl" if args.response_format == "json" else "csv"
 csv_files = sorted(glob.glob(os.path.join(folder_path, f'v{version}_detection_{prompt_strategy}_labelled_images_*.{extension}')))
 
 data_frames = []

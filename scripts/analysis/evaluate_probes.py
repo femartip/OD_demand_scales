@@ -99,7 +99,7 @@ for annotator in args.annotators:
                                  mean_predicted=subset.predicted.mean(), mean_reference=subset[gt_column].mean()))
 
 results = pd.DataFrame(rows)
-output_dir = args.output_dir or REPO_ROOT / "outputs/analysis" / args.partition / "probes"
+output_dir = args.output_dir or REPO_ROOT / "outputs/results/probes" / args.partition
 output_dir.mkdir(parents=True, exist_ok=True)
 results.to_csv(output_dir / "probe_agreement.csv", index=False)
 print(results.round(3).to_string(index=False))

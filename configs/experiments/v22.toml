@@ -25,3 +25,8 @@ appearance_atypicality = "data/prompts/22/zero_shot_prompt_appearance_atypicalit
 [rubric.target_categories]
 coco-rem = "data/categories/coco.json"
 coco-2017 = "data/categories/coco.json"
+
+[mllm_selection]
+main = "data/splits/subsets/v22_main2000.csv"
+repeats = "data/splits/subsets/v22_repeat500.csv"
+annotators = ["qwen3.8-27b-q5", "qwen3.8-27b-q5_t1", "qwen3.5-397b-a17b-openrouter", "claude-sonnet-5-5"]

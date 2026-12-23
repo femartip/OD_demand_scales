@@ -12,15 +12,12 @@ import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.isotonic import IsotonicRegression
 from sklearn.model_selection import KFold, GridSearchCV
-from sklearn.linear_model import Ridge
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from scipy.stats import rankdata
 
 from ionescu import fit_ionescu
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.experiment import annotator_figure_dir
+from common.assessor import fit_ridge, interval, risk_auc, skill
+from common.experiment import annotator_figure_dir, results_dir
 from common.experiment import (PARTITIONS, PROMPT_STRATEGIES, REPO_ROOT, annotations_dir, baselines_dir, load_experiment_config, load_manifest, load_split_config, object_detection_root,split_config_for_version)
 
 
@@ -76,23 +73,6 @@ def ridge_score(estimator, features, scores):
     return -np.mean((np.clip(estimator.predict(features), 0, 1) - scores) ** 2)
 
 
-def fit_ridge(features, scores, seed):
-    coefficients, intercepts, alphas = [], [], []
-    inner = KFold(n_splits=5, shuffle=True, random_state=seed)
-    for m in range(scores.shape[1]):
-        search = GridSearchCV(make_pipeline(StandardScaler(), Ridge()),
-                              {"ridge__alpha": [0.1, 1, 10, 100, 1000, 10000, 100000, 1000000]},
-                              scoring=ridge_score, cv=inner)
-        search.fit(features, scores[:, m])
-        scaler, ridge = search.best_estimator_.steps[0][1], search.best_estimator_.steps[1][1]
-        # Save coefficients in original feature units, including the scaler's offset.
-        coefficient = ridge.coef_ / scaler.scale_
-        coefficients.append(coefficient)
-        intercepts.append(ridge.intercept_ - scaler.mean_ @ coefficient)
-        alphas.append(ridge.alpha)
-    return np.array(coefficients).T, np.array(intercepts), np.array(alphas)
-
-
 def fit_forest(features, scores, seed):
     # One forest per detector, tuning only the minimum samples needed to split a node.
     forests = []
@@ -107,22 +87,6 @@ def fit_forest(features, scores, seed):
 
 def forest_predict(forests, features):
     return np.clip(np.column_stack([forest.predict(features) for forest in forests]), 0, 1)
-
-
-def risk_auc(risk, failures):
-    positive = failures.sum(axis=-1)
-    pairs = positive * (failures.shape[-1] - positive)
-    wins = (rankdata(risk, axis=-1) * failures).sum(axis=-1) - positive * (positive + 1) / 2
-    return np.divide(wins, pairs, out=np.full(np.shape(pairs), np.nan), where=pairs > 0)
-
-
-def skill(mse, baseline_mse):
-    return 1 - np.divide(mse, baseline_mse, out=np.full(np.shape(mse), np.nan), where=baseline_mse > 0)
-
-
-def interval(values):
-    values = values[np.isfinite(values)]
-    return np.quantile(values, [0.025, 0.975]) if len(values) else (np.nan, np.nan)
 
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -155,10 +119,12 @@ if args.predictor != "isotonic" or args.features != ["levels"] or auc_score != "
     run_name += f"_{args.predictor}_{'_'.join(args.features)}_{auc_score}"
 if args.ablations:
     run_name += "_ablations"
-output_dir = REPO_ROOT / "outputs/analysis" / args.partition / run_name
-figure_dir = annotator_figure_dir(output_dir, args.annotator)
-figure_dir.mkdir(parents=True, exist_ok=True)
 numeric = [v for v in args.versions if v.isdigit()]
+root = results_dir(numeric[0], args.partition, args.prompt_strategy) if numeric else REPO_ROOT / "outputs/results/baselines" / args.partition
+output_dir = root / "predictive_power" / run_name
+output_dir = annotator_figure_dir(output_dir, args.annotator)
+figure_dir = output_dir
+figure_dir.mkdir(parents=True, exist_ok=True)
 config = split_config_for_version(numeric[0]) if numeric else load_split_config()
 images = load_manifest(args.partition, split_config=config)
 if args.partition == "calibration":

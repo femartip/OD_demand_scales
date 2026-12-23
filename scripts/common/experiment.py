@@ -52,7 +52,7 @@ def manifest_path(partition, split_config=None):
     return resolve_repo_path(config["manifest_dir"]) / f"{partition}.csv"
 
 
-def load_manifest(partition, dataset=None, split_config=None):
+def load_manifest(partition, dataset=None, split_config=None, image_ids=None):
     path = manifest_path(partition, split_config)
     if not path.is_file():
         raise FileNotFoundError(f"Partition manifest not found: {path}. Generate it with `poetry run python scripts/preparation/get_image_ids.py --partition {partition}`.")
@@ -67,6 +67,11 @@ def load_manifest(partition, dataset=None, split_config=None):
         manifest = manifest[manifest["dataset"] == dataset].copy()
         if manifest.empty:
             raise ValueError(f"No {dataset} rows found in {path}")
+    if image_ids is not None:
+        selected = pd.read_csv(image_ids, dtype={"image_id": str})["image_id"]
+        manifest = manifest[manifest["image_id"].isin(selected)].copy()
+        if selected.empty or not selected.is_unique or len(manifest) != len(selected):
+            raise ValueError(f"Expected unique image IDs from {partition} in {image_ids}")
     return manifest
 
 
@@ -87,6 +92,12 @@ def object_detection_dataset_dir(partition, dataset):
 def annotations_dir(version, partition):
     validate_partition(partition)
     return REPO_ROOT / "outputs/annotations" / f"v{version}" / partition
+
+
+def results_dir(version, partition, prompt_strategy="zeroshot"):
+    validate_partition(partition)
+    base = REPO_ROOT / "outputs/results" / f"v{version}" / partition
+    return base if prompt_strategy == "zeroshot" else base / prompt_strategy
 
 
 def baselines_dir(partition):

@@ -9,7 +9,7 @@ from sklearn.metrics import cohen_kappa_score
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.experiment import (PARTITIONS, PROMPT_STRATEGIES, REPO_ROOT, annotations_dir, load_experiment_config, load_manifest, load_split_config,
-                               split_config_for_version)
+                               results_dir, split_config_for_version)
 
 
 # Pairwise agreement between annotators, conditional on the images every annotator rated on every dimension.
@@ -32,21 +32,27 @@ parser = argparse.ArgumentParser()
 parser.add_argument("version")
 parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
-parser.add_argument("--annotators", nargs="+", default=["qwen3.8-27b-q5", "qwen3.8-27b-q5_t0.7", "qwen3.8-27b-q5_t0.7_run2", "qwen3.8-27b-q5_t0.7_run3"])
+parser.add_argument("--image-ids", type=Path, help="CSV of images selected for the main runs")
+parser.add_argument("--annotators", nargs="+")
 parser.add_argument("--bootstrap", type=int, default=1000)
 args = parser.parse_args()
 
-output_dir = REPO_ROOT / "outputs/analysis" / args.partition / f"v{args.version}_detection_{args.prompt_strategy}_annotation_agreement"
+output_dir = results_dir(args.version, args.partition, args.prompt_strategy) / "annotation_agreement"
 output_dir.mkdir(parents=True, exist_ok=True)
-dimensions = list(load_experiment_config(args.version)["rubric"]["prompts_separate"])
+experiment = load_experiment_config(args.version)
+selection = experiment.get(args.partition, {})
+args.annotators = args.annotators or selection.get("annotators", ["qwen3.8-27b-q5", "qwen3.8-27b-q5_t0.7", "qwen3.8-27b-q5_t0.7_run2", "qwen3.8-27b-q5_t0.7_run3"])
+if not args.image_ids and "main" in selection:
+    args.image_ids = REPO_ROOT / selection["main"]
+dimensions = list(experiment["rubric"]["prompts_separate"])
 columns = [f"{name}_level" for name in dimensions]
-manifest = load_manifest(args.partition, split_config=split_config_for_version(args.version))[["dataset", "image_id"]]
+manifest = load_manifest(args.partition, split_config=split_config_for_version(args.version), image_ids=args.image_ids)[["dataset", "image_id"]]
 annotations = pd.read_csv(annotations_dir(args.version, args.partition) / f"v{args.version}_detection_{args.prompt_strategy}_dataset_gpt_difficulty.csv",
                           dtype={"image_id": str}, low_memory=False)
 runs = [manifest.merge(annotations[annotations["annotator"].eq(annotator)], on=["dataset", "image_id"], how="left") for annotator in args.annotators]
 assert all(len(run) == len(manifest) for run in runs)
 
-# Full-manifest status counts keep the images excluded from the conditional comparison visible.
+# Keep status counts for the whole selected sample, including excluded images.
 status_counts = []
 for annotator, run in zip(args.annotators, runs):
     for name in dimensions:
