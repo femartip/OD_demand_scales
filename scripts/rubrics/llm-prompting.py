@@ -145,9 +145,16 @@ def annotate_image(image_id, image_path):
   # one image), so a repeat attempt can terminate where the previous one did not.
   for attempt in range(max_label_attempts):
     start = time.time()
-    annotation, finish_reason, input_tokens, output_tokens, model = annotator.request(image_path)
+    annotation, finish_reason, input_tokens, output_tokens, model, *metadata = annotator.request(image_path)
     record.update(annotation=annotation, stop_reason=finish_reason, model=model, seconds=record["seconds"] + time.time() - start,
                   input_tokens=record["input_tokens"] + input_tokens, output_tokens=record["output_tokens"] + output_tokens)
+    if metadata:
+      # Keep the last request's identity and sum reported usage over attempts.
+      details = metadata[0]
+      record.update(provider=details["provider"], request_id=details["request_id"])
+      for key in ("reasoning_tokens", "cost"):
+        value = details[key]
+        record[key] = (record.get(key) or 0) + value if value is not None else record.get(key)
     if annotation is not None:
       return image_id, record
     print(f"No valid annotation returned for {image_id} (finish_reason={finish_reason}). Attempt {attempt + 1}/{max_label_attempts}.")
