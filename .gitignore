@@ -4,7 +4,6 @@ outputs/object_detection
 *.sh
 /outputs/logs
 /outputs/analysis
-/outputs/figures
 
 .vscode
 data/datasets
