@@ -145,9 +145,9 @@ versioned under `outputs/annotations/coco-rem/v<version>/<partition>/` and
 metrics computed with the original annotations.
 
 With `--annotator NAME`, overall and family plots go into a `NAME/` subfolder
-of the figure directory. `evaluate_rubrics.py` likewise places plots under
-`outputs/analysis/<partition>/<run>/NAME/`, leaving tables and mappings in the
-run directory. Without `--annotator`, figure paths are unchanged.
+of the figure directory. For a single zero-shot rubric, `evaluate_rubrics.py`
+saves plots, tables and mappings under
+`outputs/results/v<version>/<partition>/predictive_power/<run>/NAME/`.
 
 The repository-root `run_partition_pipeline.sh` runs inference, evaluation, MLLM
 annotation, aggregation, and all overall and per-family plots for COCO-ReM. Edit
