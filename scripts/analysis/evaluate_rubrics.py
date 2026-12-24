@@ -95,15 +95,17 @@ parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--failure-thresholds", nargs="+", type=float, default=[0.25, 0.5, 0.75])
 parser.add_argument("--bootstrap", type=int, default=1000)
-parser.add_argument("--mappings", type=Path, help="Frozen development mappings.csv; no refitting")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--cv", "--cross-validation", action="store_true", help="Run five-fold cross-validation on this partition")
+mode.add_argument("--mappings", type=Path, help="Evaluate frozen mappings.csv without refitting")
 parser.add_argument("--predictor", choices=("isotonic", *REGRESSORS), default="isotonic")
 parser.add_argument("--features", nargs="+", choices=("levels", "levels-and-fractions", "abundance-and-scale", *DIMENSIONS), default=["levels"])
 parser.add_argument("--ablations", action="store_true", help="Add leave-one-dimension-out and abundance/scale-plus-one ridge assessors")
 parser.add_argument("--auc-score", choices=("level", "prediction"), help="Default: level for isotonic runs, prediction for ridge comparisons")
 parser.add_argument("--annotator", help="Select one annotator from merged annotation tables")
 args = parser.parse_args()
-if args.partition == "locked_confirmation" and args.mappings is None:
-    parser.error("locked_confirmation requires --mappings from development")
+if args.partition == "locked_confirmation" and not args.cv and args.mappings is None:
+    parser.error("locked_confirmation requires --cv or --mappings")
 
 if args.ablations and args.predictor not in REGRESSORS:
     parser.error("--ablations requires --predictor ridge or rf")
@@ -119,6 +121,8 @@ if args.predictor != "isotonic" or args.features != ["levels"] or auc_score != "
     run_name += f"_{args.predictor}_{'_'.join(args.features)}_{auc_score}"
 if args.ablations:
     run_name += "_ablations"
+if args.partition == "locked_confirmation" and args.cv:
+    run_name += "_cv"
 numeric = [v for v in args.versions if v.isdigit()]
 root = results_dir(numeric[0], args.partition, args.prompt_strategy) if numeric else REPO_ROOT / "outputs/results/baselines" / args.partition
 output_dir = root / "predictive_power" / run_name
@@ -155,7 +159,7 @@ for entry in args.versions:
         annotations["embedding"] = 0.
     else:
         annotations = pd.read_csv(level_path(version, args.partition, args.prompt_strategy), dtype={"image_id": str})
-    if args.annotator and version != "ionescu":
+    if args.annotator and "annotator" in annotations:
         annotations = annotations[annotations["annotator"].eq(args.annotator)]
     assert not annotations.duplicated(["dataset", "image_id"]).any(), "Select one annotation per image with --annotator"
     scalar = "level" in annotations
@@ -164,7 +168,7 @@ for entry in args.versions:
     selections = ["level"] if scalar else list(dict.fromkeys(args.features))
     if baseline:
         # Default to every numeric feature the baseline wrote; name:feature picks a subset.
-        available = [c for c in annotations.columns if c not in ("dataset", "image_id", "partition")
+        available = [c for c in annotations.columns if c not in ("dataset", "image_id", "partition", "annotator")
                      and pd.api.types.is_numeric_dtype(pd.to_numeric(annotations[c], errors="coerce"))]
         selections = [requested] if requested else [",".join(available)]
     if args.ablations and not scalar and not baseline:
@@ -234,6 +238,7 @@ else:
     fold_of = images.loc[random_ids, "image_id"].map(
         lambda image_id: int(hashlib.sha256(f"{config['seed']}:{image_id}".encode()).hexdigest(), 16) % 5).to_numpy()
     folds = [(random_ids[fold_of != fold], random_ids[fold_of == fold]) for fold in range(5)]
+    print(f"Cross-validation seed {config['seed']}, test images per fold {np.bincount(fold_of, minlength=5).tolist()}")
 
 rng = np.random.default_rng(config["seed"])
 cohorts = {name: np.flatnonzero(images["cohort"].eq(name)) for name in images["cohort"].unique()}
