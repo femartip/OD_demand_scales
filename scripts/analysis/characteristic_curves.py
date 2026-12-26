@@ -8,7 +8,10 @@ import argparse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.experiment import (PARTITIONS, PROMPT_STRATEGIES, annotations_dir, figures_dir, object_detection_root, load_manifest, results_dir, split_config_for_version, load_experiment_config,)
+from common.assessor import interval
+from common.experiment import (MODEL_FAMILIES, PARTITIONS, PROMPT_STRATEGIES, annotations_dir, figures_dir, object_detection_root, load_manifest, results_dir, split_config_for_version, load_experiment_config,)
+
+plt.rcParams.update({"font.size": 13, "axes.titlesize": 16, "axes.labelsize": 15, "xtick.labelsize": 12, "ytick.labelsize": 13, "legend.fontsize": 15})
 
 
 def plot_dimensions(table, dimensions, annotators, output):
@@ -47,7 +50,10 @@ parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--columns", nargs="+", default=["level"], help="Annotation columns, or dimensions for all configured levels")
 parser.add_argument("--annotator", help="Select one annotator from merged annotations")
 parser.add_argument("--image-ids", type=Path, help="CSV of images shared by the annotators")
+parser.add_argument("--compare-families", nargs=2, choices=MODEL_FAMILIES, metavar="FAMILY", help="Also overlay two families in the same dimension panels")
 args = parser.parse_args()
+if args.compare_families and args.columns == ["level"]:
+    parser.error("--compare-families requires dimension columns")
 
 version = str(args.version)
 prompt_strategy = args.prompt_strategy
@@ -62,7 +68,7 @@ metric = "detection_quality"
 display_name = "Object Detection"
 color = "#FF6859"
 
-df = pd.read_csv(evaluation_dir / "detection_difficulty.csv", dtype={'image_id': object}, usecols=["dataset", "image_id", metric],)
+df = pd.read_csv(evaluation_dir / "detection_difficulty.csv", dtype={'image_id': object}, usecols=["dataset", "image_id", "model", metric],)
 
 gpt_diff = pd.read_csv(annotation_dir / f"v{version}_detection_{prompt_strategy}_dataset_gpt_difficulty.csv",dtype={'image_id': object},)
 
@@ -95,40 +101,49 @@ if columns != ["level"]:
     final = gpt_diff.merge(grouped, on=["dataset", "image_id"], validate="many_to_one")
     final["plot_annotator"] = final["annotator"] if annotators else args.annotator or ""
     layout = (int(np.ceil(len(columns) / 2)), min(2, len(columns)))
+    groups = {family: [family] for family in MODEL_FAMILIES}
+    if args.compare_families:
+        groups["_vs_".join(args.compare_families)] = args.compare_families
     levels = []
     for (annotator, cohort), frame in final.groupby(["plot_annotator", "cohort"]):
         figure_dir = figures_dir(version, args.partition, annotator)
         figure_dir.mkdir(parents=True, exist_ok=True)
         suffix = "_".join(args.columns)
-        level_tables = []
+        rng = np.random.default_rng(split_config_for_version(version)["seed"])
+        level_tables = {}
+        for column in columns:
+            data = frame[frame[column].isin(range(1, 6))]
+            stats = data.groupby(column)[metric].agg(["mean", "count"]).reindex(range(1, 6)).rename_axis("level").assign(ci_low=np.nan, ci_high=np.nan)
+            stats["count"] = stats["count"].fillna(0).astype(int)
+            for level, values in data.groupby(column)[metric]:
+                boot = values.to_numpy()[rng.integers(len(values), size=(1000, len(values)))].mean(axis=1)
+                stats.loc[int(level), ["ci_low", "ci_high"]] = interval(boot)
+            level_tables[column] = stats.assign(dimension=column.removesuffix("_level"))
+        scores = df.merge(frame[["dataset", "image_id", *columns]], on=["dataset", "image_id"], validate="many_to_one")
         for plot in ("distribution", "performance"):
-            fig, axes = plt.subplots(*layout, figsize=(3.7 * layout[1], 2.2 * layout[0]), squeeze=False)
+            fig, axes = plt.subplots(*layout, figsize=(3.6 * layout[1], 2.4 * layout[0]), squeeze=False, layout="constrained")
             for ax, column in zip(axes.flat, columns):
-                data = frame[frame[column].isin(range(1, 6))]
-                stats = data.groupby(column)[metric].agg(["mean", "sem", "count"]).reindex(range(1, 6))
-                count = stats["count"].fillna(0).astype(int)
+                stats = level_tables[column]
+                count = stats["count"]
                 if plot == "distribution":
-                    level_tables.append(stats.rename_axis("level").assign(dimension=column.removesuffix("_level"), count=count))
                     ax.bar(range(1, 6), count, color="#31005c")
-                    ax.set_ylabel("Images")
                 else:
-                    ax.errorbar(range(1, 6), stats["mean"], yerr=1.96 * stats["sem"], marker="o", color=color, capsize=3)
-                    ax.set(ylabel="Mean detection S", ylim=(0, 1))
+                    per_model = scores[scores[column].isin(range(1, 6))].groupby(["model", column])[metric].mean().unstack(column).reindex(columns=range(1, 6))
+                    ax.plot(range(1, 6), per_model.T, color="grey", alpha=0.3, linewidth=0.7)
+                    ax.errorbar(range(1, 6), stats["mean"], yerr=[stats["mean"] - stats["ci_low"], stats["ci_high"] - stats["mean"]], marker="o", color=color, capsize=3, zorder=3,
+                                linewidth=2.2, markersize=7, markeredgecolor="white", elinewidth=1.5)
+                    ax.set(ylim=(0, 1), yticks=np.linspace(0, 1, 5))
                 ax.set(title=column.removesuffix("_level").replace("_", " ").title(),
-                       xticks=range(1, 6), xticklabels=[f"{level}\nn={count.loc[level]}" for level in range(1, 6)])
-                ax.title.set_fontsize(12)
-                ax.yaxis.label.set_size(10)
-                ax.tick_params(labelsize=10)
+                       xlim=(0.6, 5.4), xticks=range(1, 6), xticklabels=[f"{level}\n{'n=' if level == 1 else ''}{count.loc[level]}" for level in range(1, 6)])
                 ax.grid(axis="y", alpha=0.15)
+            for ax in axes[:, 0]:
+                ax.set_ylabel("Mean detection S" if plot == "performance" else "Images")
             for ax in list(axes.flat)[len(columns):]:
                 ax.set_visible(False)
-            title = annotator or display_name
-            fig.suptitle(f"{title} / {cohort} / {plot}", fontsize=13)
-            fig.tight_layout()
             fig.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_{plot}.pdf")
             fig.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_{plot}.png", dpi=160)
             plt.close(fig)
-        table = pd.concat(level_tables)
+        table = pd.concat(level_tables.values())
         table.to_csv(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_levels.csv")
         if annotators:
             levels.append(table.assign(annotator=annotator))
@@ -148,6 +163,45 @@ if columns != ["level"]:
             fig.suptitle(f"v{version} / {cohort}")
             fig.tight_layout()
             fig.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_severe_fractions.pdf")
+            plt.close(fig)
+        for group, families in groups.items():
+            family_models = [model for family in families for model in MODEL_FAMILIES[family]]
+            data = scores[scores["model"].isin(family_models)]
+            if data.empty:
+                continue
+            ncol = len(families) if len(families) > 1 else 3
+            fig, axes = plt.subplots(*layout, figsize=(3.6 * layout[1], 2.4 * layout[0] + 0.35 * np.ceil(len(family_models) / ncol)), squeeze=False, layout="constrained")
+            for ax, column in zip(axes.flat, columns):
+                valid = data[data[column].isin(range(1, 6))]
+                count = valid.drop_duplicates(["dataset", "image_id"])[column].value_counts()
+                for index, family in enumerate(families):
+                    palette = (plt.cm.Blues, plt.cm.Oranges)[index] if len(families) > 1 else plt.cm.viridis
+                    colors = palette(np.linspace(0.4, 0.95, len(MODEL_FAMILIES[family])))
+                    for model, model_color in zip(MODEL_FAMILIES[family], colors):
+                        samples = valid[valid["model"].eq(model)]
+                        if samples.empty:
+                            continue
+                        trend = samples.groupby(column)[metric].mean().reindex(range(1, 6))
+                        label = model.removesuffix("-coco-torch")
+                        ax.plot(trend.index, trend, marker=("o", "^")[index], linestyle=("-", "--")[index],
+                                markersize=3.5, linewidth=1.3, label=label, color=model_color)
+                ax.set(title=column.removesuffix("_level").replace("_", " ").title(), ylim=(0, 1), yticks=np.linspace(0, 1, 5),
+                       xlim=(0.6, 5.4), xticks=range(1, 6), xticklabels=[f"{level}\n{'n=' if level == 1 else ''}{count.get(level, 0)}" for level in range(1, 6)])
+                ax.grid(axis="y", alpha=0.15)
+            for ax in axes[:, 0]:
+                ax.set_ylabel("Mean detection S")
+            spare = list(axes.flat)[len(columns):]
+            for ax in spare:
+                ax.set_axis_off()
+            handles, labels = axes.flat[0].get_legend_handles_labels()
+            if spare:
+                spare[0].legend(handles, labels, loc="center", ncol=len(families),
+                                title="Model variants", frameon=False, handlelength=2)
+            else:
+                fig.legend(handles, labels, loc="outside lower center", ncol=ncol, frameon=False)
+            stem = f"v{version}_{group}_detection_{prompt_strategy}_{cohort}_{suffix}_accuracy_curves"
+            fig.savefig(figure_dir / f"{stem}.pdf")
+            fig.savefig(figure_dir / f"{stem}.png", dpi=160)
             plt.close(fig)
     if annotators:
         prediction_dir.mkdir(parents=True, exist_ok=True)
@@ -181,7 +235,7 @@ plt.title(f'{display_name} Demand-Level Distribution — {strategy_display} ({ar
 plt.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_level_distribution.pdf")
 
 
-grouped = df.groupby(['dataset', 'image_id'], as_index=False).mean()
+grouped = df.groupby(['dataset', 'image_id'], as_index=False)[metric].mean()
 print(grouped)
 
 final = pd.merge(grouped, gpt_diff, on=['dataset', 'image_id'])
