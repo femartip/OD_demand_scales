@@ -50,16 +50,21 @@ parser.add_argument("versions", nargs="+", help="Rubric versions and/or baseline
 parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--annotator", help="Annotator selected in the evaluator run")
+parser.add_argument("--predictor", choices=("isotonic", "ridge", "rf", "gb"), default="gb", help="Predictor of the evaluator run")
 parser.add_argument("--bootstrap", type=int, default=1000)
 args = parser.parse_args()
 
-# Out-of-fold predictions written by evaluate_rubrics.py VERSIONS PROMPT --predictor ridge [--cv] [--annotator NAME],
-# whose folder name is rebuilt here the same way.
+# Out-of-fold predictions written by evaluate_rubrics.py VERSIONS PROMPT --predictor PREDICTOR [--cv] [--annotator NAME],
+# whose folder name is rebuilt here the same way. Only the given methods are read from it.
 version = next(v for v in args.versions if v.isdigit())
-run_prefix = "_".join(f"v{v}" if v.isdigit() else v.replace(":", "-") for v in args.versions) + f"_detection_{args.prompt_strategy}"
-run_name = run_prefix + "_ridge_levels_prediction" + ("_cv" if args.partition == "locked_confirmation" else "")
+leading = [f"v{v}".replace(":", "-") for v in args.versions if v.split(":")[0].isdigit() and v != version]
+run_name = "_".join([*leading, args.predictor]) + ("" if args.prompt_strategy == "zeroshot" else f"_{args.prompt_strategy}")
+run_name += "_cv" if args.partition == "locked_confirmation" else ""
 run_dir = annotator_figure_dir(results_dir(version, args.partition, args.prompt_strategy) / "predictive_power" / run_name, args.annotator)
-predictions = pd.read_csv(run_dir / "predictions.csv", dtype={"image_id": str})
+methods = [f"{v}:levels" if v.isdigit() else v for v in args.versions]
+predictions = pd.read_csv(run_dir / "predictions.csv.gz", dtype={"image_id": str}).melt(
+    id_vars=["dataset", "image_id", "cohort", "model", "score"], value_vars=methods, var_name="version", value_name="prediction")
+prefix = f"rejection_{args.predictor}" + ("" if args.prompt_strategy == "zeroshot" else f"_{args.prompt_strategy}")
 figure_dir = figures_dir(version, args.partition, args.annotator)
 figure_dir.mkdir(parents=True, exist_ok=True)
 rng = np.random.default_rng(split_config_for_version(version)["seed"])
@@ -110,7 +115,7 @@ for cohort, cohort_frame in predictions.groupby("cohort"):
         comparison_rows.append(dict(method_a=first, method_b=second, metric="aurc", difference_a_minus_b=difference[0],
                                     ci_low=interval(difference[1:])[0], ci_high=interval(difference[1:])[1]))
 
-    stem = figure_dir / f"{run_prefix}_{cohort}_rejection"
+    stem = figure_dir / (prefix + ("" if cohort == "random" else f"_{cohort}"))
     pd.DataFrame(curve_rows).to_csv(f"{stem}_curve.csv", index=False)
     pd.DataFrame(comparison_rows).to_csv(f"{stem}_comparisons.csv", index=False)
     pd.DataFrame([dict(method=name, aurc=value[0], ci_low=interval(value[1:])[0], ci_high=interval(value[1:])[1]) for name, value in aurc.items()]).to_csv(f"{stem}_aurc.csv", index=False)
