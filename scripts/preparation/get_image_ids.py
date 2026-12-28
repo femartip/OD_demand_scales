@@ -14,7 +14,7 @@ import fiftyone.zoo as foz
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from common.experiment import (PARTITIONS,_load_full_dataset,dataset_seed,load_split_config,manifest_path,resolve_repo_path,)
+from common.experiment import (REM_PARTITIONS,_load_full_dataset,dataset_seed,load_split_config,manifest_path,resolve_repo_path,)
 
 
 def source_group_id(dataset, image_id, source_split):
@@ -137,10 +137,10 @@ def take_grouped_rows(inventory, target, seed, excluded_groups=None):
 
 
 def build_manifests(split_config):
-    manifests = {partition: [] for partition in PARTITIONS}
+    manifests = {partition: [] for partition in REM_PARTITIONS}
     reports = {}
 
-    for dataset_name in split_config["datasets"]:
+    for dataset_name in [name for name, config in split_config["datasets"].items() if config["type"] != "external"]:
         train = inventory_dataset(dataset_name, "train", split_config)
         validation = inventory_dataset(dataset_name, "validation", split_config)
 
@@ -192,8 +192,8 @@ def validate_manifests(manifests):
     datasets = set().union(*(set(df["dataset"]) for df in manifests.values()))
     for dataset in datasets:
         group_sets = {partition: set(df[df["dataset"] == dataset]["source_group_id"]) for partition, df in manifests.items()}
-        for index, left in enumerate(PARTITIONS):
-            for right in PARTITIONS[index + 1 :]:
+        for index, left in enumerate(REM_PARTITIONS):
+            for right in REM_PARTITIONS[index + 1 :]:
                 overlap = group_sets[left] & group_sets[right]
                 if overlap:
                     raise ValueError(f"{dataset} has {len(overlap)} source groups in both {left} and {right}")
@@ -201,14 +201,14 @@ def validate_manifests(manifests):
 
 
 parser = argparse.ArgumentParser(description="Generate stable global calibration, MLLM-selection, and confirmation manifests")
-parser.add_argument("--partition",required=True,choices=(*PARTITIONS, "all"),help="Manifest to write; use 'all' for the one-time generation of all three",)
+parser.add_argument("--partition",required=True,choices=(*REM_PARTITIONS, "all"),help="Manifest to write; use 'all' for the one-time generation of all three",)
 parser.add_argument("--config",default="configs/splits.toml",help="Global split configuration",)
 parser.add_argument("--overwrite", action="store_true", help="Replace existing manifest files",)
 args = parser.parse_args()
 
 split_config = load_split_config(args.config)
 validate_local_dataset_paths(split_config)
-selected_partitions = PARTITIONS if args.partition == "all" else (args.partition,)
+selected_partitions = REM_PARTITIONS if args.partition == "all" else (args.partition,)
 
 for partition in selected_partitions:
     output_path = manifest_path(partition, split_config)

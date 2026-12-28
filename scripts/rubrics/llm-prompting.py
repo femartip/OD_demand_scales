@@ -27,7 +27,7 @@ MODELS = {"qwen3.8-27b-q5": ("llama_server", "bartowski/Qwen3.8-27B-GGUF"),
 DECISION_BACKENDS = ("decision", "openai_decisions")
 
 parser = argparse.ArgumentParser()
-parser.add_argument("dataset", choices=("coco-2017", "voc-2007", "driving", "coco-rem"))
+parser.add_argument("dataset", choices=("coco-2017", "voc-2007", "driving", "coco-rem", "coco-o", "coco-c", "bdd100k"))
 #parser.add_argument("task", choices=("detection", "localization"))
 parser.add_argument("version", type=int)
 parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
