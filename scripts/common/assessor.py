@@ -100,6 +100,18 @@ def gb_predict(models, features):
     return np.clip(np.column_stack([model.predict(features) for model in models]), 0, 1)
 
 
+def fit_shared_gb(features, scores, seed):
+    # One model for every detector, each keeping its own mean, as in fit_shared_ridge: fit the image's mean score
+    # across detectors, then restore each detector's offset from the overall mean. Same parameters as fit_gb.
+    model = HistGradientBoostingRegressor(**GB_PARAMS, random_state=seed).fit(features, scores.mean(axis=1))
+    model._bin_mapper.bin_thresholds_ = []
+    return dict(model=model, offsets=scores.mean(axis=0) - scores.mean())
+
+
+def shared_gb_predict(fit, features):
+    return np.clip(fit["model"].predict(features)[:, None] + fit["offsets"], 0, 1)
+
+
 def risk_auc(risk, failures):
     positive = failures.sum(axis=-1)
     pairs = positive * (failures.shape[-1] - positive)

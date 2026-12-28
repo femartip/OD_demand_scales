@@ -11,8 +11,8 @@ from joblib import dump
 from ionescu import first_stage, fit_ionescu
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.assessor import (fit_forest, fit_gb, fit_mapping, fit_ridge, fit_shared_ridge, forest_predict, gb_predict,
-                             interval, risk_auc, skill)
+from common.assessor import (fit_forest, fit_gb, fit_mapping, fit_ridge, fit_shared_gb, fit_shared_ridge, forest_predict, gb_predict,
+                             interval, risk_auc, shared_gb_predict, skill)
 from common.experiment import annotator_figure_dir, results_dir
 from common.experiment import (PARTITIONS, PROMPT_STRATEGIES, REPO_ROOT, annotations_dir, baselines_dir, load_experiment_config, load_manifest, load_split_config, object_detection_root,split_config_for_version)
 
@@ -65,7 +65,7 @@ parser.add_argument("--features", nargs="+", choices=("levels", "levels-and-frac
 parser.add_argument("--ablations", action="store_true", help="Add single-dimension, leave-one-dimension-out and abundance/scale-plus-one assessors; saves no fitted models")
 parser.add_argument("--assessors", nargs="+", choices=("per-detector", "shared"), default=["per-detector"],
                     help="Rubric assessors to fit: per-detector, a separate fit for each detector (default); "
-                         "shared, one ridge for all detectors, each keeping its own mean. Listing both compares them")
+                         "shared, one model for all detectors, each keeping its own mean. Listing both compares them")
 parser.add_argument("--auc-score", choices=("level", "prediction"), help="Default: level for isotonic runs, prediction for regressors")
 parser.add_argument("--annotator", help="Select one annotator from merged annotation tables")
 args = parser.parse_args()
@@ -74,8 +74,8 @@ if args.partition == "locked_confirmation" and not args.cv:
 
 if args.ablations and args.predictor not in REGRESSORS:
     parser.error("--ablations requires --predictor ridge, rf or gb")
-if "shared" in args.assessors and args.predictor != "ridge":
-    parser.error("--assessors shared requires --predictor ridge")
+if "shared" in args.assessors and args.predictor not in ("ridge", "gb"):
+    parser.error("--assessors shared requires --predictor ridge or gb")
 
 auc_score = args.auc_score or ("prediction" if args.predictor in REGRESSORS else "level")
 if args.predictor in REGRESSORS and auc_score == "level":
@@ -236,7 +236,7 @@ for version, candidate in candidates.items():
     if is_ionescu:
         features = cached_features[version].loc[pd.MultiIndex.from_frame(images[["dataset", "image_id"]])].to_numpy(dtype=float)
     levels = np.full(len(images), np.nan) if is_regression else x[:, 0].astype(int)
-    fit = fit_shared_ridge if candidate["shared"] else fit_ridge
+    fit, fit_boosting, boosting_predict = (fit_shared_ridge, fit_shared_gb, shared_gb_predict) if candidate["shared"] else (fit_ridge, fit_gb, gb_predict)
     baseline_mean = y[random_ids].mean(axis=0)
     if is_ionescu:
         if is_gb:
@@ -253,8 +253,8 @@ for version, candidate in candidates.items():
         mapping = fit_mapping(levels[random_ids], y[random_ids])
     # The fit on all random images predicts every image; the held-out folds replace the random cohort below.
     if is_gb:
-        gb_models = fit_gb(training if is_ionescu else x[random_ids], y[random_ids], config["seed"])
-        predicted = gb_predict(gb_models, x)
+        gb_models = fit_boosting(training if is_ionescu else x[random_ids], y[random_ids], config["seed"])
+        predicted = boosting_predict(gb_models, x)
     elif is_forest:
         predicted = forest_predict(forests, x)
     else:
@@ -275,10 +275,10 @@ for version, candidate in candidates.items():
                 x[test, 0] = stage1.predict(features[test])
             else:
                 training = x[train]
-            fold_models = fit_gb(training, y[train], config["seed"])
-            predicted[test] = gb_predict(fold_models, x[test])
+            fold_models = fit_boosting(training, y[train], config["seed"])
+            predicted[test] = boosting_predict(fold_models, x[test])
             fitted.append(dict(models=fold_models, means=y[train].mean(axis=0)) | (dict(stage1=stage1) if is_ionescu else {}))
-            print(f"{version}: fitted {len(models)} GB assessors for fold {fold + 1}/{len(folds)}", flush=True)
+            print(f"{version}: fitted {'a shared GB assessor' if candidate['shared'] else f'{len(models)} GB assessors'} for fold {fold + 1}/{len(folds)}", flush=True)
         elif is_forest:
             predicted[test] = forest_predict(fit_forest(x[train], y[train], config["seed"]), x[test])
             print(f"rf: fitted {len(models)} forests for fold {fold + 1}/{len(folds)}", flush=True)
