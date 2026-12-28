@@ -7,21 +7,21 @@ import pandas as pd
 import torch
 from PIL import Image
 from torchvision import transforms
-from ICNet import ICNet
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.experiment import PARTITIONS, baselines_dir, load_manifest, load_split_config
+from common.experiment import PARTITIONS, REPO_ROOT, baselines_dir, load_manifest, load_split_config
 
-IC9600_DIR=Path("../data/models/ic9600")
-NAME="ic9600"
+# ICNet comes from a clone of the IC9600 repository next to this one (../data/models/ic9600).
+IC9600_DIR = REPO_ROOT.parent / "data/models/ic9600"
+sys.path.insert(0, str(IC9600_DIR))
+from ICNet import ICNet
+
+NAME = "ic9600"
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--checkpoint", type=Path, default=Path("data/models/ic9600/ck.pth"))
 args = parser.parse_args()
-
-sys.path.insert(0, str(IC9600_DIR.resolve()))
-
 
 config = load_split_config()
 images = load_manifest(args.partition, split_config=config).sort_values(["dataset", "image_id"]).reset_index(drop=True)

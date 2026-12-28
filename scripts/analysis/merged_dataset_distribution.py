@@ -26,7 +26,7 @@ folder_path = annotations_dir(version, args.partition)
 os.makedirs(folder_path, exist_ok=True)
 
 excluded_datasets = []
-datasets = ["coco-2017", "voc-2007", "driving", "coco-rem"]
+datasets = ["coco-2017", "voc-2007", "driving", "coco-rem", "coco-o", "coco-c", "bdd100k"]
 split_config = split_config_for_version(version)
 
 extension = "jsonl" if args.response_format == "json" else "csv"

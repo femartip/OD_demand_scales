@@ -10,7 +10,7 @@ import fiftyone as fo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from common.experiment import (PARTITIONS, load_experiment_config, object_detection_dataset_dir,)
+from common.experiment import (PARTITIONS, load_experiment_config, object_detection_dataset_dir, resolve_repo_path,)
 
 
 # Equivalent COCO names emitted by some detector wrappers.
@@ -138,7 +138,7 @@ args = parser.parse_args()
 dataset_name = args.dataset
 experiment_config = load_experiment_config(args.version)
 evaluation_config = experiment_config["evaluation"]
-ground_truth_field = ("ground_truth" if dataset_name in {"coco-2017", "voc-2007", "coco-rem"} else "detections")
+ground_truth_field = ("ground_truth" if dataset_name in {"coco-2017", "voc-2007", "coco-rem", "coco-o", "coco-c", "bdd100k"} else "detections")
 directory_path = object_detection_dataset_dir(args.partition, dataset_name)
 files_list = [file_name for file_name in list_files_in_directory(directory_path) if file_name.endswith("_predictions.json")]
 if args.models:
@@ -156,6 +156,13 @@ for file_name in files_list:
 
     with open(os.path.join(directory_path, file_name)) as json_file:
         data = json.load(json_file)
+
+    if dataset_name == "bdd100k":
+        # BDD100K is scored on its eight categories, the same list the rubric prompt uses, so other predictions are dropped before matching.
+        categories = set(json.loads(resolve_repo_path(experiment_config["rubric"]["target_categories"][dataset_name]).read_text()))
+        for sample in data["samples"]:
+            if sample.get("predictions"):
+                sample["predictions"]["detections"] = [detection for detection in sample["predictions"]["detections"] if normalize_label(dataset_name, detection["label"]) in categories]
 
     evaluate_with_fiftyone(data, dataset_name, ground_truth_field, float(evaluation_config["iou_threshold"]), bool(evaluation_config["compute_map"]),)
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from common.experiment import (PARTITIONS, load_experiment_config, load_partition_dataset, object_detection_dataset_dir, split_config_for_version,)
+from common.experiment import (PARTITIONS, load_experiment_config, load_manifest, load_partition_dataset, object_detection_dataset_dir, split_config_for_version,)
 
 def patch_rfdetr_class_name_conversion():
     """Missmatch between libraries creates an error where they are not in the same format 
@@ -49,7 +49,7 @@ patch_rfdetr_class_name_conversion()
 split_config = split_config_for_version(args.version)
 experiment_config = load_experiment_config(args.version)
 transformer_confidence_threshold = (args.transformer_confidence_threshold if args.transformer_confidence_threshold is not None else float(experiment_config["inference"]["transformer_confidence_threshold"]))
-datasets = list(split_config["datasets"])
+datasets = load_manifest(args.partition, split_config=split_config)["dataset"].unique().tolist()
 
 for dataset_name in datasets:
     if dataset_name in ["voc-2007", "coco-2017", "coco-rem"]:
