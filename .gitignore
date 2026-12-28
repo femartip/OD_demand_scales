@@ -4,6 +4,7 @@ outputs/object_detection
 *.sh
 /outputs/logs
 /outputs/analysis
+assessors.joblib
 
 .vscode
 data/datasets

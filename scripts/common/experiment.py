@@ -8,9 +8,41 @@ import pandas as pd
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PARTITIONS = ("calibration", "mllm_selection", "locked_confirmation")
+REM_PARTITIONS = ("calibration", "mllm_selection", "locked_confirmation")
+EXTERNAL_PARTITIONS = ("coco-o", "coco-c", "bdd100k")
+PARTITIONS = REM_PARTITIONS + EXTERNAL_PARTITIONS
 PROMPT_STRATEGIES = ("zeroshot", "fewshot")
 DEFAULT_SPLIT_CONFIG = REPO_ROOT / "configs/splits.toml"
+
+MODEL_FAMILIES = {
+    "yolov5": [f"yolov5{size}-coco-torch" for size in ("n", "s", "m", "l", "x")],
+    "yolov8": [f"yolov8{size}-coco-torch" for size in ("n", "s", "m", "l", "x")],
+    "yolov9": [f"yolov9{size}-coco-torch" for size in ("c", "e")],
+    "yolov10": [f"yolov10{size}-coco-torch" for size in ("n", "s", "m", "l", "x")],
+    "yolo11": [f"yolo11{size}-coco-torch" for size in ("n", "s", "m", "l", "x")],
+    "dfine": [f"dfine-{size}-coco-torch" for size in ("nano", "small", "medium", "large", "xlarge")],
+    "rfdetr": [f"rfdetr-{size}-coco-torch" for size in ("nano", "small", "medium", "base", "large")],
+    "rtdetr": [f"rtdetr-{size}-coco-torch" for size in ("l", "x")],
+    "rtdetr-v2": [f"rtdetr-v2-{size}-coco-torch" for size in ("s", "m", "l")],
+    "detr": ["detection-transformer-torch"],
+    "faster-rcnn": ["faster-rcnn-resnet50-fpn-coco-torch"],
+    "retinanet": ["retinanet-resnet50-fpn-coco-torch"],
+}
+
+FAMILY_DISPLAY_NAMES = {
+    "yolov5": "YOLOv5",
+    "yolov8": "YOLOv8",
+    "yolov9": "YOLOv9",
+    "yolov10": "YOLOv10",
+    "yolo11": "YOLO11",
+    "dfine": "D-FINE",
+    "rfdetr": "RF-DETR",
+    "rtdetr": "RT-DETR",
+    "rtdetr-v2": "RT-DETRv2",
+    "detr": "DETR",
+    "faster-rcnn": "Faster R-CNN",
+    "retinanet": "RetinaNet",
+}
 
 
 def resolve_repo_path(path):
@@ -153,6 +185,10 @@ def _load_full_dataset(dataset_name, source_split, split_config, limit_zoo_train
                 raise FileNotFoundError(f"Missing {labels_path}; run scripts/preparation/prepare_coco_rem.py first")
             return fo.Dataset.from_dir(dataset_type=fo.types.COCODetectionDataset,data_path={Path(filepath).name: filepath for filepath in filepaths},labels_path=str(labels_path),image_ids=[int(Path(filepath).stem) for filepath in filepaths],label_types="detections",label_field={"detections": "ground_truth", "coco_id": "coco_id"},include_id=True,include_annotation_id=True,)
         return dataset
+    if dataset_type == "external":
+        # One prepared folder per external set, holding the images of every role and their COCO file.
+        data_path = resolve_repo_path(dataset_config["path"])
+        return fo.Dataset.from_dir(dataset_type=fo.types.COCODetectionDataset,data_path=str(data_path),labels_path=str(data_path / "_annotations.coco.json"),label_types="detections",label_field={"detections": "ground_truth", "coco_id": "coco_id"},include_id=True,)
     if dataset_type == "coco":
         data_path = resolve_repo_path(dataset_config[f"{source_split}_path"])
         labels_path = data_path / "_annotations.coco.json"
@@ -165,7 +201,7 @@ def _load_full_dataset(dataset_name, source_split, split_config, limit_zoo_train
 def load_partition_dataset(dataset_name, partition, version):
     split_config = split_config_for_version(version)
     partition_config = split_config["partitions"][partition]
-    source_split = partition_config["source_split"]
+    source_split = partition_config.get("source_split")
     manifest = load_manifest(partition, dataset_name, split_config)
     dataset = _load_full_dataset(dataset_name,source_split,split_config,limit_zoo_train=True,image_ids=manifest["image_id"].tolist() if split_config["datasets"][dataset_name]["type"] == "coco_rem" else None,)
 

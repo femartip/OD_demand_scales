@@ -13,6 +13,14 @@ samples_per_dataset = 6000
 source_split = "validation"
 samples_per_dataset = "all"
 
+# External test sets prepared by scripts/preparation/prepare_ood.py (see data/splits/ood.md). Their manifests
+# come from that script, not get_image_ids.py, and each keeps the images of every role in one prepared folder.
+[partitions.coco-o]
+
+[partitions.coco-c]
+
+[partitions.bdd100k]
+
 [datasets.coco-rem]
 type = "coco_rem"
 name = "coco-2017"
@@ -24,3 +32,15 @@ random_samples = 1000
 samples_per_property = 100
 tail_fraction = 0.10
 overlap_threshold = 0.50
+
+[datasets.coco-o]
+type = "external"
+path = "data/datasets/coco-o/images"
+
+[datasets.coco-c]
+type = "external"
+path = "data/datasets/coco-c/images"
+
+[datasets.bdd100k]
+type = "external"
+path = "data/datasets/bdd100k/images"

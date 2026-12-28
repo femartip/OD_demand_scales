@@ -25,6 +25,9 @@ appearance_atypicality = "data/prompts/22/zero_shot_prompt_appearance_atypicalit
 [rubric.target_categories]
 coco-rem = "data/categories/coco.json"
 coco-2017 = "data/categories/coco.json"
+coco-o = "data/categories/coco.json"
+coco-c = "data/categories/coco.json"
+bdd100k = "data/categories/bdd100k.json"
 
 [mllm_selection]
 main = "data/splits/subsets/v22_main2000.csv"
