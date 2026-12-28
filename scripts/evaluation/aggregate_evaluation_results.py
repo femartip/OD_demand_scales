@@ -28,7 +28,7 @@ args = parser.parse_args()
 
 output_root = object_detection_root(args.partition)
 experiment_config = load_experiment_config(args.version)
-datasets = list(split_config_for_version(args.version)["datasets"])
+datasets = load_manifest(args.partition, split_config=split_config_for_version(args.version))["dataset"].unique().tolist()
 all_paths = {}
 for dataset in datasets:
     print(dataset)
@@ -47,14 +47,19 @@ for dataset in all_paths:
             for i,image in enumerate(data['samples']):
                 image_name_with_extension = os.path.basename(image['filepath'])
                 temp_df.loc[i, "image_id"] = os.path.splitext(image_name_with_extension)[0]
-                temp_df.loc[i, "tp"] = image['eval_coco_tp']
+                # Crowd regions are ignored, as in the COCO protocol: predictions matched to them are
+                # neither true nor false positives, and unmatched crowd regions are not misses.
+                ground_truth = (image.get('ground_truth') or {}).get('detections', [])
+                crowd = {g['_id'] for g in ground_truth if g.get('iscrowd')}
+                predictions = (image.get('predictions') or {}).get('detections', [])
+                matched = [p for p in predictions if p.get('mapped_detection') == 'tp' and p.get('mapped_detection_id') not in crowd]
+                temp_df.loc[i, "tp"] = len(matched)
                 temp_df.loc[i, "fp"] = image['eval_coco_fp']
-                temp_df.loc[i, "fn"] = image['eval_coco_fn']
+                temp_df.loc[i, "fn"] = image['eval_coco_fn'] - sum(g.get('mapped_detection') == 'fn' for g in ground_truth if g['_id'] in crowd)
 
                 # Sum the IoU of the matched predictions, so a true positive can be
                 # credited by how well its box fits instead of merely counted.
-                predictions = (image.get('predictions') or {}).get('detections', [])
-                temp_df.loc[i, "iou_sum"] = sum(p['mapped_detection_iou'] for p in predictions if p.get('mapped_detection') == 'tp' and p.get('mapped_detection_iou') is not None)
+                temp_df.loc[i, "iou_sum"] = sum(p['mapped_detection_iou'] for p in matched)
 
             actual_image_ids = set(temp_df["image_id"].astype(str))
             if actual_image_ids != expected_image_ids or len(temp_df) != len(expected_image_ids):

@@ -57,6 +57,7 @@ if args.compare_families and args.columns == ["level"]:
 
 version = str(args.version)
 prompt_strategy = args.prompt_strategy
+prompt_tail = "" if prompt_strategy == "zeroshot" else f"_{prompt_strategy}"
 strategy_display = "Zero-shot" if prompt_strategy == "zeroshot" else "Few-shot"
 figure_dir = figures_dir(version, args.partition, args.annotator)
 figure_dir.mkdir(parents=True, exist_ok=True)
@@ -108,7 +109,7 @@ if columns != ["level"]:
     for (annotator, cohort), frame in final.groupby(["plot_annotator", "cohort"]):
         figure_dir = figures_dir(version, args.partition, annotator)
         figure_dir.mkdir(parents=True, exist_ok=True)
-        suffix = "_".join(args.columns)
+        tail = prompt_tail + ("" if cohort == "random" else f"_{cohort}") + ("" if args.columns == ["dimensions"] else "_" + "_".join(args.columns))
         rng = np.random.default_rng(split_config_for_version(version)["seed"])
         level_tables = {}
         for column in columns:
@@ -120,7 +121,7 @@ if columns != ["level"]:
                 stats.loc[int(level), ["ci_low", "ci_high"]] = interval(boot)
             level_tables[column] = stats.assign(dimension=column.removesuffix("_level"))
         scores = df.merge(frame[["dataset", "image_id", *columns]], on=["dataset", "image_id"], validate="many_to_one")
-        for plot in ("distribution", "performance"):
+        for plot, name in (("distribution", "level_distribution"), ("performance", "characteristic")):
             fig, axes = plt.subplots(*layout, figsize=(3.6 * layout[1], 2.4 * layout[0]), squeeze=False, layout="constrained")
             for ax, column in zip(axes.flat, columns):
                 stats = level_tables[column]
@@ -140,11 +141,11 @@ if columns != ["level"]:
                 ax.set_ylabel("Mean detection S" if plot == "performance" else "Images")
             for ax in list(axes.flat)[len(columns):]:
                 ax.set_visible(False)
-            fig.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_{plot}.pdf")
-            fig.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_{plot}.png", dpi=160)
+            fig.savefig(figure_dir / f"{name}{tail}.pdf")
+            fig.savefig(figure_dir / f"{name}{tail}.png", dpi=160)
             plt.close(fig)
         table = pd.concat(level_tables.values())
-        table.to_csv(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_levels.csv")
+        table.to_csv(figure_dir / f"characteristic{tail}_levels.csv")
         if annotators:
             levels.append(table.assign(annotator=annotator))
         fractions = [column for column in frame if column.endswith("_severe_fraction")]
@@ -162,7 +163,7 @@ if columns != ["level"]:
                 ax.set_visible(False)
             fig.suptitle(f"v{version} / {cohort}")
             fig.tight_layout()
-            fig.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_{cohort}_{suffix}_severe_fractions.pdf")
+            fig.savefig(figure_dir / f"severe_fractions{tail}.pdf")
             plt.close(fig)
         for group, families in groups.items():
             family_models = [model for family in families for model in MODEL_FAMILIES[family]]
@@ -199,7 +200,7 @@ if columns != ["level"]:
                                 title="Model variants", frameon=False, handlelength=2)
             else:
                 fig.legend(handles, labels, loc="outside lower center", ncol=ncol, frameon=False)
-            stem = f"v{version}_{group}_detection_{prompt_strategy}_{cohort}_{suffix}_accuracy_curves"
+            stem = f"characteristic{tail}_{group}"
             fig.savefig(figure_dir / f"{stem}.pdf")
             fig.savefig(figure_dir / f"{stem}.png", dpi=160)
             plt.close(fig)
@@ -232,7 +233,7 @@ plt.xlabel('Level')
 plt.ylabel('Count')
 plt.title(f'{display_name} Demand-Level Distribution — {strategy_display} ({args.partition})')
 
-plt.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_level_distribution.pdf")
+plt.savefig(figure_dir / f"level_distribution{prompt_tail}.pdf")
 
 
 grouped = df.groupby(['dataset', 'image_id'], as_index=False)[metric].mean()
@@ -264,6 +265,6 @@ plt.xlabel(f'{display_name} demand level')
 plt.ylabel(f'{display_name} quality')
 plt.title(f'Mean {display_name} Quality by Demand Level — {strategy_display} ({args.partition})')
 plt.legend()
-plt.savefig(figure_dir / f"v{version}_detection_{prompt_strategy}_accuracy_curve.pdf")
+plt.savefig(figure_dir / f"characteristic{prompt_tail}.pdf")
 
 plt.show()
