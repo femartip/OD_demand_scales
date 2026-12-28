@@ -62,7 +62,7 @@ parser.add_argument("--bootstrap", type=int, default=1000)
 parser.add_argument("--cv", "--cross-validation", action="store_true", help="Run five-fold cross-validation on this partition")
 parser.add_argument("--predictor", choices=("isotonic", *REGRESSORS), default="isotonic")
 parser.add_argument("--features", nargs="+", choices=("levels", "levels-and-fractions", "abundance-and-scale", *DIMENSIONS), default=["levels"])
-parser.add_argument("--ablations", action="store_true", help="Add leave-one-dimension-out and abundance/scale-plus-one assessors")
+parser.add_argument("--ablations", action="store_true", help="Add single-dimension, leave-one-dimension-out and abundance/scale-plus-one assessors; saves no fitted models")
 parser.add_argument("--assessors", nargs="+", choices=("per-detector", "shared"), default=["per-detector"],
                     help="Rubric assessors to fit: per-detector, a separate fit for each detector (default); "
                          "shared, one ridge for all detectors, each keeping its own mean. Listing both compares them")
@@ -147,7 +147,7 @@ for entry in args.versions:
                      and pd.api.types.is_numeric_dtype(pd.to_numeric(annotations[c], errors="coerce"))]
         selections = [requested] if requested else [",".join(available)]
     if args.ablations and not scalar and not baseline:
-        selections = list(dict.fromkeys([*selections, "levels", "abundance-and-scale",
+        selections = list(dict.fromkeys([*selections, "levels", *dimensions, "abundance-and-scale",
                                         *[f"without-{name}" for name in dimensions],
                                         *[f"abundance-and-scale-plus-{name}" for name in dimensions[2:]]]))
     if not scalar and not baseline:
@@ -374,11 +374,11 @@ table = images.loc[rows, ["dataset", "image_id", "cohort"]].reset_index(drop=Tru
     model=np.tile(models, len(images)), fold=fold_ids[rows], score=y.ravel(), baseline=baseline.ravel(),
     **{name: predicted.ravel() for name, predicted in predictions.items()})
 table.round(6).to_csv(output_dir / "predictions.csv.gz", index=False, compression={"method": "gzip", "mtime": 0})
-if assessors:
+if assessors and not args.ablations:
     # Fitted ridge assessors for frozen transfer. Per method, index 0 is the fit on all images and index k + 1 the
     # fit without outer fold k; coefficients are in the units of the raw features (embeddings: the cached vectors).
     np.savez(output_dir / "assessors.npz", models=np.array(models, dtype=str), **assessors)
-if gb_assessors:
+if gb_assessors and not args.ablations:
     # Fitted GB assessors, ignored by git. Per method, fits[0] is the fit on all images and fits[k + 1] the fit without
     # outer fold k, each with one model per detector in the order of models (Ionescu also keeps its first stage).
     dump(dict(models=list(models), **gb_assessors), output_dir / "assessors.joblib")
