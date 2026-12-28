@@ -1,11 +1,3 @@
-"""Object-count prompt: the same annotator asked only how many objects are present.
-
-Tests whether the rubric predicts detector performance beyond what counting objects gives,
-which is the property most strongly correlated with the detector score. Counts are binned
-into five levels so the evaluation treats them exactly like a rubric.
-
-python scripts/baselines/mllm_count.py --partition calibration --workers 4
-"""
 import argparse
 import base64
 import concurrent.futures
@@ -93,7 +85,7 @@ with open(raw_path, "a", newline="", encoding="utf-8") as raw_file:
 
 images["count"] = images["image_id"].map(answered)
 images = images[images["count"].notna()].copy()
-# Counts act multiplicatively on performance, so the log is the feature to map linearly.
+# The log transform reduces the influence of large counts and accepts zero.
 images["log_count"] = np.log1p(images["count"].to_numpy(dtype=float))
 output_path = output_dir / f"{NAME}.csv"
 images[["dataset", "image_id", "count", "log_count"]].to_csv(output_path, index=False)
