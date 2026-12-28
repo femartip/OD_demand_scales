@@ -56,17 +56,22 @@ parser.add_argument("versions", nargs="+", help="Rubric versions and/or baseline
 parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--annotator", help="Annotator selected in the evaluator run")
+parser.add_argument("--predictor", choices=("isotonic", "ridge", "rf", "gb"), default="gb", help="Predictor of the evaluator run")
 parser.add_argument("--bins", type=int, default=10, help="Quantile bins of each detector's predictions")
 parser.add_argument("--bootstrap", type=int, default=1000)
 args = parser.parse_args()
 
-# Out-of-fold predictions written by evaluate_rubrics.py VERSIONS PROMPT --predictor ridge [--cv] [--annotator NAME],
-# whose folder name is rebuilt here the same way.
+# Out-of-fold predictions written by evaluate_rubrics.py VERSIONS PROMPT --predictor PREDICTOR [--cv] [--annotator NAME],
+# whose folder name is rebuilt here the same way. Only the given methods are read from it.
 version = next(v for v in args.versions if v.isdigit())
-run_prefix = "_".join(f"v{v}" if v.isdigit() else v.replace(":", "-") for v in args.versions) + f"_detection_{args.prompt_strategy}"
-run_name = run_prefix + "_ridge_levels_prediction" + ("_cv" if args.partition == "locked_confirmation" else "")
+leading = [f"v{v}".replace(":", "-") for v in args.versions if v.split(":")[0].isdigit() and v != version]
+run_name = "_".join([*leading, args.predictor]) + ("" if args.prompt_strategy == "zeroshot" else f"_{args.prompt_strategy}")
+run_name += "_cv" if args.partition == "locked_confirmation" else ""
 run_dir = annotator_figure_dir(results_dir(version, args.partition, args.prompt_strategy) / "predictive_power" / run_name, args.annotator)
-predictions = pd.read_csv(run_dir / "predictions.csv", dtype={"image_id": str})
+methods = [f"{v}:levels" if v.isdigit() else v for v in args.versions]
+predictions = pd.read_csv(run_dir / "predictions.csv.gz", dtype={"image_id": str}).melt(
+    id_vars=["dataset", "image_id", "cohort", "model", "score"], value_vars=methods, var_name="version", value_name="prediction")
+name = f"calibration_{args.predictor}" + ("" if args.prompt_strategy == "zeroshot" else f"_{args.prompt_strategy}")
 figure_dir = figures_dir(version, args.partition, args.annotator)
 figure_dir.mkdir(parents=True, exist_ok=True)
 rng = np.random.default_rng(split_config_for_version(version)["seed"])
@@ -79,7 +84,7 @@ for cohort, cohort_frame in predictions.groupby("cohort"):
     for method, (_, _, bias) in results.items():
         print(f"{cohort} / {label(method)}: {n_images} images, signed bias {bias.loc[0, 'bias']:+.4f} [{bias.loc[0, 'ci_low']:+.4f}, {bias.loc[0, 'ci_high']:+.4f}]")
 
-    stem = figure_dir / f"{run_prefix}_{cohort}_calibration"
+    stem = figure_dir / (name + ("" if cohort == "random" else f"_{cohort}"))
     pd.concat([pd.concat([overall, detector_bins]).assign(method=method) for method, (detector_bins, overall, _) in results.items()]).to_csv(f"{stem}_bins.csv", index=False)
     pd.concat([bias.assign(method=method) for method, (_, _, bias) in results.items()]).to_csv(f"{stem}_bias.csv", index=False)
 
@@ -104,7 +109,7 @@ for cohort, cohort_frame in predictions.groupby("cohort"):
     for method, (detector_bins, overall, _) in results.items():
         if not method.endswith(":levels"):
             continue
-        rubric_stem = figure_dir / f"v{method.split(':')[0]}_detection_{args.prompt_strategy}_{cohort}_calibration"
+        other = "" if method == f"{version}:levels" else f"_v{method.split(':')[0]}"
         fig, ax = plt.subplots(figsize=(5, 5), layout="constrained")
         for model, table in detector_bins.groupby("model"):
             ax.plot(table["predicted"], table["observed"], color="grey", alpha=0.3, linewidth=0.7)
@@ -113,8 +118,8 @@ for cohort, cohort_frame in predictions.groupby("cohort"):
                     marker="o", color=color, capsize=3, zorder=3, linewidth=2.2, markersize=7, markeredgecolor="white", elinewidth=1.5)
         ax.set(xlim=(0, 1), ylim=(0, 1), xticks=np.linspace(0, 1, 5), yticks=np.linspace(0, 1, 5), xlabel="Predicted S", ylabel="Observed S", aspect="equal")
         ax.grid(alpha=0.15)
-        fig.savefig(f"{rubric_stem}.pdf")
-        fig.savefig(f"{rubric_stem}.png", dpi=160)
+        fig.savefig(f"{stem}_detectors{other}.pdf")
+        fig.savefig(f"{stem}_detectors{other}.png", dpi=160)
         plt.close(fig)
 
         layout = (int(np.ceil(len(MODEL_FAMILIES) / 3)), 3)
@@ -134,8 +139,8 @@ for cohort, cohort_frame in predictions.groupby("cohort"):
             ax.set_xlabel("Predicted S")
         for ax in list(axes.flat)[len(MODEL_FAMILIES):]:
             ax.set_visible(False)
-        fig.savefig(f"{rubric_stem}_families.pdf")
-        fig.savefig(f"{rubric_stem}_families.png", dpi=160)
+        fig.savefig(f"{stem}_families{other}.pdf")
+        fig.savefig(f"{stem}_families{other}.png", dpi=160)
         plt.close(fig)
 
 print(f"Saved calibration to {figure_dir}")
