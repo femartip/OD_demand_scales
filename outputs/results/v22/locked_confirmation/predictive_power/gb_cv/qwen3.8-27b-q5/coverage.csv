@@ -1,0 +1,8 @@
+version,n_manifest,n_annotations,n_valid,n_excluded,n_shared
+22,5000,5000,4952,48,4952
+dinov2,5000,5000,5000,0,4952
+resnet50,5000,5000,5000,0,4952
+ionescu,5000,5000,5000,0,4952
+ic9600,5000,5000,5000,0,4952
+mllm_count,5000,5000,5000,0,4952
+mllm_direct,5000,5000,5000,0,4952

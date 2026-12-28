@@ -4,25 +4,17 @@ from itertools import combinations
 from pathlib import Path
 import sys
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.isotonic import IsotonicRegression
-from sklearn.model_selection import KFold, GridSearchCV
+from joblib import dump
 
-from ionescu import fit_ionescu
+from ionescu import first_stage, fit_ionescu
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.assessor import fit_ridge, interval, risk_auc, skill
+from common.assessor import (fit_forest, fit_gb, fit_mapping, fit_ridge, fit_shared_ridge, forest_predict, gb_predict,
+                             interval, risk_auc, skill)
 from common.experiment import annotator_figure_dir, results_dir
 from common.experiment import (PARTITIONS, PROMPT_STRATEGIES, REPO_ROOT, annotations_dir, baselines_dir, load_experiment_config, load_manifest, load_split_config, object_detection_root,split_config_for_version)
-
-
-def display(name):
-    return f"v{name}".replace(":", "\n").replace("-", " ") if str(name).split(":")[0].isdigit() else str(name)
 
 
 def level_path(name, partition, prompt_strategy):
@@ -30,14 +22,6 @@ def level_path(name, partition, prompt_strategy):
     if name.isdigit():
         return annotations_dir(name, partition) / f"v{name}_detection_{prompt_strategy}_dataset_gpt_difficulty.csv"
     return baselines_dir(partition) / f"{name}.csv"
-
-
-def fit_mapping(levels, scores):
-    return np.column_stack([
-        IsotonicRegression(increasing=False, out_of_bounds="clip")
-        .fit(levels, scores[:, m]).predict(np.arange(1, 6))
-        for m in range(scores.shape[1])
-    ])
 
 
 def auc(levels, failures):
@@ -66,27 +50,7 @@ DIMENSIONS = tuple(dict.fromkeys(name for path in sorted((REPO_ROOT / "configs/e
 # High-capacity references: cached frozen features used directly, with no interpretable stage.
 EMBEDDINGS = ("resnet50", "dinov2")
 # Predictors that map a feature vector to a score, as opposed to one level to a score.
-REGRESSORS = ("ridge", "rf")
-
-
-def ridge_score(estimator, features, scores):
-    return -np.mean((np.clip(estimator.predict(features), 0, 1) - scores) ** 2)
-
-
-def fit_forest(features, scores, seed):
-    # One forest per detector, tuning only the minimum samples needed to split a node.
-    forests = []
-    inner = KFold(n_splits=5, shuffle=True, random_state=seed)
-    for m in range(scores.shape[1]):
-        search = GridSearchCV(RandomForestRegressor(random_state=seed, n_jobs=-1),
-                              {"min_samples_split": [2, 50, 200]}, scoring=ridge_score, cv=inner)
-        search.fit(features, scores[:, m])
-        forests.append(search.best_estimator_)
-    return forests
-
-
-def forest_predict(forests, features):
-    return np.clip(np.column_stack([forest.predict(features) for forest in forests]), 0, 1)
+REGRESSORS = ("ridge", "rf", "gb")
 
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -95,40 +59,47 @@ parser.add_argument("prompt_strategy", choices=PROMPT_STRATEGIES)
 parser.add_argument("--partition", required=True, choices=PARTITIONS)
 parser.add_argument("--failure-thresholds", nargs="+", type=float, default=[0.25, 0.5, 0.75])
 parser.add_argument("--bootstrap", type=int, default=1000)
-mode = parser.add_mutually_exclusive_group()
-mode.add_argument("--cv", "--cross-validation", action="store_true", help="Run five-fold cross-validation on this partition")
-mode.add_argument("--mappings", type=Path, help="Evaluate frozen mappings.csv without refitting")
+parser.add_argument("--cv", "--cross-validation", action="store_true", help="Run five-fold cross-validation on this partition")
 parser.add_argument("--predictor", choices=("isotonic", *REGRESSORS), default="isotonic")
 parser.add_argument("--features", nargs="+", choices=("levels", "levels-and-fractions", "abundance-and-scale", *DIMENSIONS), default=["levels"])
-parser.add_argument("--ablations", action="store_true", help="Add leave-one-dimension-out and abundance/scale-plus-one ridge assessors")
-parser.add_argument("--auc-score", choices=("level", "prediction"), help="Default: level for isotonic runs, prediction for ridge comparisons")
+parser.add_argument("--ablations", action="store_true", help="Add leave-one-dimension-out and abundance/scale-plus-one assessors")
+parser.add_argument("--assessors", nargs="+", choices=("per-detector", "shared"), default=["per-detector"],
+                    help="Rubric assessors to fit: per-detector, a separate fit for each detector (default); "
+                         "shared, one ridge for all detectors, each keeping its own mean. Listing both compares them")
+parser.add_argument("--auc-score", choices=("level", "prediction"), help="Default: level for isotonic runs, prediction for regressors")
 parser.add_argument("--annotator", help="Select one annotator from merged annotation tables")
 args = parser.parse_args()
-if args.partition == "locked_confirmation" and not args.cv and args.mappings is None:
-    parser.error("locked_confirmation requires --cv or --mappings")
+if args.partition == "locked_confirmation" and not args.cv:
+    parser.error("locked_confirmation requires --cv")
 
 if args.ablations and args.predictor not in REGRESSORS:
-    parser.error("--ablations requires --predictor ridge or rf")
-if args.predictor == "rf" and args.mappings is not None:
-    parser.error("--mappings cannot carry a forest; refit it on the partition being evaluated")
+    parser.error("--ablations requires --predictor ridge, rf or gb")
+if "shared" in args.assessors and args.predictor != "ridge":
+    parser.error("--assessors shared requires --predictor ridge")
 
 auc_score = args.auc_score or ("prediction" if args.predictor in REGRESSORS else "level")
 if args.predictor in REGRESSORS and auc_score == "level":
     parser.error(f"{args.predictor} comparisons require --auc-score prediction")
 metric = "detection_quality"
-run_name = "_".join(f"v{v}" if v.isdigit() else v.replace(":", "-") for v in args.versions) + f"_detection_{args.prompt_strategy}"
-if args.predictor != "isotonic" or args.features != ["levels"] or auc_score != "level":
-    run_name += f"_{args.predictor}_{'_'.join(args.features)}_{auc_score}"
+numeric = [v for v in args.versions if v.isdigit()]
+# The results folder already names the first rubric version, so the run name is the predictor (e.g. gb), led by any other
+# rubric versions compared, or by the baselines when there is no rubric. Suffixes mark non-default runs.
+leading = [f"v{v}".replace(":", "-") for v in args.versions if v.split(":")[0].isdigit() and v != numeric[0]] if numeric else args.versions
+run_name = "_".join([*leading, args.predictor])
+if args.features != ["levels"]:
+    run_name += "_" + "_".join(args.features)
 if args.ablations:
     run_name += "_ablations"
-if args.partition == "locked_confirmation" and args.cv:
+if "shared" in args.assessors:
+    run_name += "_shared"
+if args.prompt_strategy != "zeroshot":
+    run_name += f"_{args.prompt_strategy}"
+if args.cv:
     run_name += "_cv"
-numeric = [v for v in args.versions if v.isdigit()]
 root = results_dir(numeric[0], args.partition, args.prompt_strategy) if numeric else REPO_ROOT / "outputs/results/baselines" / args.partition
 output_dir = root / "predictive_power" / run_name
 output_dir = annotator_figure_dir(output_dir, args.annotator)
-figure_dir = output_dir
-figure_dir.mkdir(parents=True, exist_ok=True)
+output_dir.mkdir(parents=True, exist_ok=True)
 config = split_config_for_version(numeric[0]) if numeric else load_split_config()
 images = load_manifest(args.partition, split_config=config)
 if args.partition == "calibration":
@@ -142,16 +113,16 @@ for entry in args.versions:
     if version.isdigit():
         version, requested = entry, ""
     if version == "ionescu":
-        if args.predictor != "ridge" or requested not in ("", "predicted_score"):
-            parser.error("ionescu requires --predictor ridge and uses predicted_score")
+        if args.predictor not in ("ridge", "gb") or requested not in ("", "predicted_score"):
+            parser.error("ionescu requires --predictor ridge or gb and uses predicted_score")
         with np.load(baselines_dir(args.partition) / "ionescu_features.npz") as cached:
             annotations = pd.DataFrame({key: cached[key] for key in ("dataset", "image_id")})
             cached_features[version] = pd.DataFrame(cached["features"], index=pd.MultiIndex.from_frame(annotations))
         # The scalar is generated inside each training fold, never read from ionescu.csv.
         annotations["predicted_score"] = 0.
     elif version in EMBEDDINGS:
-        if args.predictor != "ridge" or requested not in ("", "embedding"):
-            parser.error(f"{version} requires --predictor ridge and uses the full feature vector")
+        if args.predictor not in ("ridge", "gb") or requested not in ("", "embedding"):
+            parser.error(f"{version} requires --predictor ridge or gb and uses the full feature vector")
         with np.load(baselines_dir(args.partition) / f"{version}_features.npz") as cached:
             annotations = pd.DataFrame({key: cached[key] for key in ("dataset", "image_id")})
             cached_features[version] = pd.DataFrame(cached["features"], index=pd.MultiIndex.from_frame(annotations))
@@ -166,7 +137,11 @@ for entry in args.versions:
     baseline = not version.split(":")[0].isdigit()
     dimensions = DEFAULT_DIMENSIONS if baseline else rubric_dimensions(version)
     selections = ["level"] if scalar else list(dict.fromkeys(args.features))
-    if baseline:
+    if version == "mllm_count":
+        if requested not in ("", "log_count"):
+            parser.error("mllm_count uses only log_count")
+        selections = ["log_count"]
+    elif baseline:
         # Default to every numeric feature the baseline wrote; name:feature picks a subset.
         available = [c for c in annotations.columns if c not in ("dataset", "image_id", "partition", "annotator")
                      and pd.api.types.is_numeric_dtype(pd.to_numeric(annotations[c], errors="coerce"))]
@@ -175,12 +150,18 @@ for entry in args.versions:
         selections = list(dict.fromkeys([*selections, "levels", "abundance-and-scale",
                                         *[f"without-{name}" for name in dimensions],
                                         *[f"abundance-and-scale-plus-{name}" for name in dimensions[2:]]]))
+    if not scalar and not baseline:
+        # Every rubric feature set is fitted with each requested assessor. Shared ones come first, so paired
+        # comparisons read per-detector minus shared.
+        selections = ([f"{s}-shared" for s in selections] if "shared" in args.assessors else []) + (selections if "per-detector" in args.assessors else [])
     selected = []
     for selection in selections:
+        shared = selection.endswith("-shared")
+        selection = selection.removesuffix("-shared")
         if baseline:
             columns, kind = selection.split(","), args.predictor
         elif scalar:
-            columns, kind = ["level"], "isotonic"
+            columns, kind = ["level"], "gb" if args.predictor == "gb" else "isotonic"
         elif selection in dimensions:
             columns, kind = [f"{selection}_level"], args.predictor
         else:
@@ -195,9 +176,9 @@ for entry in args.versions:
                 columns += [f"{name}_severe_fraction" for name in dimensions[1:] if f"{name}_severe_fraction" in annotations]
             kind = args.predictor
             if kind not in REGRESSORS:
-                parser.error("Multiple dimensions require --predictor ridge or rf; select one dimension for isotonic")
-        name = version if (scalar or baseline) else f"{version}:{selection}"
-        candidates[name] = dict(version=version, columns=columns, predictor=kind,
+                parser.error("Multiple dimensions require --predictor ridge, rf or gb. Select one dimension for isotonic")
+        name = version if (scalar or baseline) else f"{version}:{selection}" + ("-shared" if shared else "")
+        candidates[name] = dict(version=version, columns=columns, predictor=kind, shared=shared,
                                 inputs=[version if scalar else f"{version}:{column}" for column in columns])
         if baseline:
             candidates[name]["inputs"] = [f"{version}:{column}" for column in columns]
@@ -228,29 +209,26 @@ assert scores.notna().all().all(), "Every shared image must have a score for eve
 models = scores.columns
 y = scores.to_numpy()
 random_ids = np.flatnonzero(images["cohort"].eq("random"))
-frozen = pd.read_csv(args.mappings, dtype={"version": str}) if args.mappings else None
-if frozen is not None:
-    assert frozen["metric"].eq(metric).all() and frozen["prompt_strategy"].eq(args.prompt_strategy).all()
-    folds = []
-else:
-    # Each image's fold follows its id, not its position in the list, so runs covering slightly
-    # different images still hold out the same images and stay comparable across invocations.
-    fold_of = images.loc[random_ids, "image_id"].map(
-        lambda image_id: int(hashlib.sha256(f"{config['seed']}:{image_id}".encode()).hexdigest(), 16) % 5).to_numpy()
-    folds = [(random_ids[fold_of != fold], random_ids[fold_of == fold]) for fold in range(5)]
-    print(f"Cross-validation seed {config['seed']}, test images per fold {np.bincount(fold_of, minlength=5).tolist()}")
+# Each image's fold follows its id, not its position in the list, so runs covering slightly
+# different images still hold out the same images and stay comparable across invocations.
+fold_of = images.loc[random_ids, "image_id"].map(
+    lambda image_id: int(hashlib.sha256(f"{config['seed']}:{image_id}".encode()).hexdigest(), 16) % 5).to_numpy()
+folds = [(random_ids[fold_of != fold], random_ids[fold_of == fold]) for fold in range(5)]
+print(f"Cross-validation seed {config['seed']}, test images per fold {np.bincount(fold_of, minlength=5).tolist()}")
 
 rng = np.random.default_rng(config["seed"])
 cohorts = {name: np.flatnonzero(images["cohort"].eq(name)) for name in images["cohort"].unique()}
 resamples = {name: rng.integers(len(ids), size=(args.bootstrap, len(ids))) for name, ids in cohorts.items()}
-summary, per_model, failures_table, predictions, mappings, level_table, selected_alphas = [], [], [], [], [], [], []
-estimates, bootstraps = {}, {}
+summary, per_model, failures_table = [], [], []
+predictions, estimates, bootstraps = {}, {}, {}
+assessors, gb_assessors = {}, {}
 
 for version, candidate in candidates.items():
     x = images[candidate["inputs"]].to_numpy(dtype=float)
     is_ridge = candidate["predictor"] == "ridge"
     is_forest = candidate["predictor"] == "rf"
-    is_regression = is_ridge or is_forest
+    is_gb = candidate["predictor"] == "gb"
+    is_regression = candidate["predictor"] in REGRESSORS
     is_ionescu = version == "ionescu"
     is_embedding = version in EMBEDDINGS
     if is_embedding:
@@ -258,48 +236,50 @@ for version, candidate in candidates.items():
     if is_ionescu:
         features = cached_features[version].loc[pd.MultiIndex.from_frame(images[["dataset", "image_id"]])].to_numpy(dtype=float)
     levels = np.full(len(images), np.nan) if is_regression else x[:, 0].astype(int)
-    if frozen is None:
-        baseline_mean = y[random_ids].mean(axis=0)
-        if is_ionescu:
-            stage1, coefficients, intercepts, alphas = fit_ionescu(features[random_ids], y[random_ids], config["seed"])
-            stage1_coef, stage1_intercept, stage1_alpha = stage1.coef_, stage1.intercept_, stage1.alpha_
-        elif is_forest:
-            forests = fit_forest(x[random_ids], y[random_ids], config["seed"])
-        elif is_ridge:
-            coefficients, intercepts, alphas = fit_ridge(x[random_ids], y[random_ids], config["seed"])
-        else:
-            mapping = fit_mapping(levels[random_ids], y[random_ids])
-            support = np.bincount(levels[random_ids], minlength=6)[1:]
-    else:
-        saved = frozen[frozen["version"].eq(version)]
-        assert not saved.empty, f"No frozen assessor for {version}"
-        if "predictor" in saved:
-            assert saved["predictor"].eq(candidate["predictor"]).all()
-        baseline_mean = saved.groupby("model")["baseline"].first().loc[models].to_numpy()
-        if is_ridge:
-            assert set(saved["feature"]) == set(candidate["columns"])
-            coefficients = saved.pivot(index="feature", columns="model", values="coefficient").loc[candidate["columns"], models].to_numpy()
-            intercepts = saved.groupby("model")["intercept"].first().loc[models].to_numpy()
-            alphas = saved.groupby("model")["alpha"].first().loc[models].to_numpy()
-        else:
-            mapping = saved.pivot(index="level", columns="model", values="prediction").loc[range(1, 6), models].to_numpy()
-            support = saved.groupby("level")["n_train"].first().loc[range(1, 6)].to_numpy()
+    fit = fit_shared_ridge if candidate["shared"] else fit_ridge
+    baseline_mean = y[random_ids].mean(axis=0)
     if is_ionescu:
-        if frozen is not None:
-            with np.load(args.mappings.parent / "ionescu_stage1.npz") as stage1:
-                stage1_coef, stage1_intercept, stage1_alpha = (stage1[key] for key in ("coefficient", "intercept", "alpha"))
+        if is_gb:
+            stage1, training = first_stage(features[random_ids], y[random_ids], config["seed"])
+        else:
+            stage1, coefficients, intercepts, alphas = fit_ionescu(features[random_ids], y[random_ids], config["seed"])
+        stage1_coef, stage1_intercept, stage1_alpha = stage1.coef_, stage1.intercept_, stage1.alpha_
         x = (features @ stage1_coef + stage1_intercept)[:, None]
-        np.savez(output_dir / "ionescu_stage1.npz", coefficient=stage1_coef,
-                 intercept=stage1_intercept, alpha=stage1_alpha)
-    if is_forest:
+    elif is_forest:
+        forests = fit_forest(x[random_ids], y[random_ids], config["seed"])
+    elif is_ridge:
+        coefficients, intercepts, alphas = fit(x[random_ids], y[random_ids], config["seed"])
+    elif not is_gb:
+        mapping = fit_mapping(levels[random_ids], y[random_ids])
+    # The fit on all random images predicts every image; the held-out folds replace the random cohort below.
+    if is_gb:
+        gb_models = fit_gb(training if is_ionescu else x[random_ids], y[random_ids], config["seed"])
+        predicted = gb_predict(gb_models, x)
+    elif is_forest:
         predicted = forest_predict(forests, x)
     else:
         predicted = np.clip(x @ coefficients + intercepts, 0, 1) if is_ridge else mapping[levels - 1].copy()
     baseline = np.broadcast_to(baseline_mean, y.shape).copy()
     fold_ids = np.full(len(images), -1)
-    n_train_level = np.full(len(images), np.nan) if is_regression else support[levels - 1].copy()
+    fitted = []
+    if is_ridge:
+        fitted.append(dict(coefficients=coefficients, intercepts=intercepts, alphas=alphas, means=baseline_mean))
+        if is_ionescu:
+            fitted[0].update(stage1_coefficients=stage1_coef, stage1_intercept=stage1_intercept, stage1_alpha=stage1_alpha)
+    elif is_gb:
+        fitted.append(dict(models=gb_models, means=baseline_mean) | (dict(stage1=stage1) if is_ionescu else {}))
     for fold, (train, test) in enumerate(folds):
-        if is_forest:
+        if is_gb:
+            if is_ionescu:
+                stage1, training = first_stage(features[train], y[train], config["seed"])
+                x[test, 0] = stage1.predict(features[test])
+            else:
+                training = x[train]
+            fold_models = fit_gb(training, y[train], config["seed"])
+            predicted[test] = gb_predict(fold_models, x[test])
+            fitted.append(dict(models=fold_models, means=y[train].mean(axis=0)) | (dict(stage1=stage1) if is_ionescu else {}))
+            print(f"{version}: fitted {len(models)} GB assessors for fold {fold + 1}/{len(folds)}", flush=True)
+        elif is_forest:
             predicted[test] = forest_predict(fit_forest(x[train], y[train], config["seed"]), x[test])
             print(f"rf: fitted {len(models)} forests for fold {fold + 1}/{len(folds)}", flush=True)
         elif is_ridge:
@@ -308,38 +288,22 @@ for version, candidate in candidates.items():
                 x[test, 0] = stage1.predict(features[test])
                 print(f"ionescu: fitted both stages for fold {fold + 1}/{len(folds)}", flush=True)
             else:
-                coef, intercept, alpha = fit_ridge(x[train], y[train], config["seed"])
+                coef, intercept, alpha = fit(x[train], y[train], config["seed"])
             predicted[test] = np.clip(x[test] @ coef + intercept, 0, 1)
-            selected_alphas.extend(dict(version=version, model=model, fold=fold, alpha=alpha[m], n_train=len(train), first_stage_alpha=stage1.alpha_ if is_ionescu else np.nan) for m, model in enumerate(models))
+            fitted.append(dict(coefficients=coef, intercepts=intercept, alphas=alpha, means=y[train].mean(axis=0)))
+            if is_ionescu:
+                fitted[-1].update(stage1_coefficients=stage1.coef_, stage1_intercept=stage1.intercept_, stage1_alpha=stage1.alpha_)
         else:
             predicted[test] = fit_mapping(levels[train], y[train])[levels[test] - 1]
-            n_train_level[test] = np.bincount(levels[train], minlength=6)[levels[test]]
         baseline[test] = y[train].mean(axis=0)
         fold_ids[test] = fold
-    for m, model in enumerate(models):
-        metadata = dict(version=version, rubric_version=candidate["version"], model=model,
-                        predictor=candidate["predictor"], baseline=baseline_mean[m], metric=metric,
-                        prompt_strategy=args.prompt_strategy)
-        if frozen is not None:
-            mappings.extend(saved[saved["model"].eq(model)].to_dict("records"))
-        elif is_forest:
-            for j, feature in enumerate(candidate["columns"]):
-                mappings.append(dict(**metadata, feature=feature, importance=forests[m].feature_importances_[j],
-                                     min_samples_split=forests[m].min_samples_split, n_train=len(random_ids)))
-        elif is_ridge:
-            for j, feature in enumerate([] if is_embedding else candidate["columns"]):
-                mappings.append(dict(**metadata, feature=feature, coefficient=coefficients[j, m],
-                                     intercept=intercepts[m], alpha=alphas[m], n_train=len(random_ids)))
-            selected_alphas.append(dict(version=version, model=model, fold=-1, alpha=alphas[m], n_train=len(random_ids), first_stage_alpha=stage1_alpha if is_ionescu else np.nan))
-        else:
-            for level in range(1, 6):
-                mappings.append(dict(**metadata, level=level, prediction=mapping[level - 1, m], n_train=support[level - 1]))
-        frame = images[["dataset", "image_id", "cohort"]].copy()
-        for j, column in enumerate([] if is_embedding else candidate["columns"]):
-            frame[column] = x[:, j]
-        frame = frame.assign(version=version, model=model, level=levels, score=y[:, m],
-                             prediction=predicted[:, m], baseline=baseline[:, m], fold=fold_ids, n_train_level=n_train_level)
-        predictions.append(frame)
+    if is_ridge:
+        for key in fitted[0]:
+            assessors[f"{version}/{key}"] = np.stack([entry[key] for entry in fitted])
+        assessors[f"{version}/features"] = np.array(candidate["columns"], dtype=str)
+    elif is_gb:
+        gb_assessors[version] = dict(features=candidate["columns"], fits=fitted)
+    predictions[version] = predicted
 
     for cohort, ids in cohorts.items():
         sample = resamples[cohort]
@@ -383,17 +347,6 @@ for version, candidate in candidates.items():
             estimates[version, cohort, key] = value
             bootstraps[version, cohort, key] = boots[key]
         summary.append(row)
-        for j, column in enumerate(candidate["columns"]):
-            if column.endswith("_fraction"):
-                continue
-            for l in range(1, 6):
-                scores_at_level = observed[x[ids, j] == l].mean(axis=1)
-                boot = (scores_at_level[rng.integers(len(scores_at_level), size=(args.bootstrap, len(scores_at_level)))].mean(axis=1)
-                        if len(scores_at_level) else np.full(args.bootstrap, np.nan))
-                low, high = interval(boot)
-                level_table.append(dict(version=version, dimension=column, cohort=cohort, level=l, n_images=len(scores_at_level),
-                                        mean=np.mean(scores_at_level) if len(scores_at_level) else np.nan,
-                                        ci_low=low, ci_high=high))
         print(f"{version} / {cohort}: RMSE {values['rmse']:.4f}, MSE skill {values['mse_skill']:.3f}")
 
 comparisons = []
@@ -408,78 +361,27 @@ for first, second in combinations(candidates, 2):
                                     n_valid_bootstrap=np.isfinite(boot).sum()))
 
 summary = pd.DataFrame(summary)
-predictions = pd.concat(predictions, ignore_index=True)
 for name, table in [("summary", summary), ("per_model", pd.DataFrame(per_model)),
                     ("failure_detection", pd.DataFrame(failures_table)),
                     ("comparisons", pd.DataFrame(comparisons, columns=["version_a", "version_b", "cohort", "metric",
                                                                       "difference_b_minus_a", "ci_low", "ci_high", "n_valid_bootstrap"])),
-                    ("predictions", predictions), ("mappings", pd.DataFrame(mappings)), ("levels", pd.DataFrame(level_table)),
-                    ("selected_alphas", pd.DataFrame(selected_alphas)), ("coverage", pd.DataFrame(coverage).assign(n_shared=len(images)))]:
+                    ("coverage", pd.DataFrame(coverage).assign(n_shared=len(images)))]:
     table.to_csv(output_dir / f"{name}.csv", index=False)
-
-for cohort in cohorts:
-    data = summary[summary["cohort"].eq(cohort)]
-    x = np.arange(len(data))
-    fig, ax = plt.subplots(figsize=(7 if len(data) <= 3 else 2.5 * len(data), 4))
-    ax.bar(x - 0.2, data["baseline_rmse"], width=0.4, color="lightgray", label="Detector-average baseline")
-    ax.bar(x + 0.2, data["rmse"], width=0.4, color="#31005c", label="Rubric")
-    ax.set(xticks=x, xticklabels=[display(v) for v in data["version"]], ylabel="Detection S RMSE", title=cohort)
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(figure_dir / f"{cohort}_rmse.pdf")
-    plt.close(fig)
-
-    fig, ax = plt.subplots(figsize=(7 if len(data) <= 3 else 2.5 * len(data), 4))
-    for _, row in data.iterrows():
-        keys = [f"auroc_{t:g}" for t in args.failure_thresholds]
-        ax.plot(args.failure_thresholds, [row[k] for k in keys], marker="o", label=display(row['version']))
-        ax.fill_between(args.failure_thresholds, [row[f"{k}_ci_low"] for k in keys],
-                        [row[f"{k}_ci_high"] for k in keys], alpha=0.1)
-    ax.axhline(0.5, color="gray", linestyle="--")
-    ax.set(xlabel="Failure definition: S < threshold", ylabel="Mean per-detector AUROC", ylim=(0, 1), title=cohort)
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(figure_dir / f"{cohort}_auroc.pdf")
-    plt.close(fig)
-
-    # Only single-level predictors have an overall level distribution.
-    scalar_candidates = [name for name, candidate in candidates.items() if candidate["predictor"] == "isotonic"]
-    if scalar_candidates:
-        fig, axes = plt.subplots(1, len(scalar_candidates), figsize=(4 * len(scalar_candidates), 4), squeeze=False, sharey=True)
-        for ax, version in zip(axes[0], scalar_candidates):
-            ids = cohorts[cohort]
-            level = images.loc[ids, candidates[version]["inputs"][0]].to_numpy()
-            present = np.unique(level).astype(int)
-            ax.boxplot([y[ids][level == l].mean(axis=1) for l in present], positions=present, showfliers=False)
-            ax.set(xticks=range(1, 6), xticklabels=[f"{l}\nn={(level == l).sum()}" for l in range(1, 6)],
-                   xlabel="Rubric level", title=f"{display(version)} / {cohort}", ylim=(0, 1))
-        axes[0, 0].set_ylabel("Mean detection S across detectors")
-        fig.tight_layout()
-        fig.savefig(figure_dir / f"{cohort}_levels.pdf")
-        plt.close(fig)
-
-    fig, ax = plt.subplots(figsize=(7 if len(data) <= 3 else 2.5 * len(data), 4))
-    ax.bar(x, data["mse_skill"], color="#31005c")
-    ax.axhline(0, color="gray", linestyle="--")
-    ax.set(xticks=x, xticklabels=[display(v) for v in data["version"]], ylabel="MSE skill", title=cohort)
-    fig.tight_layout()
-    fig.savefig(figure_dir / f"{cohort}_skill.pdf")
-    plt.close(fig)
-
-    for version in candidates:
-        frame = predictions[predictions["version"].eq(version) & predictions["cohort"].eq(cohort)]
-        fig, ax = plt.subplots(figsize=(5, 5))
-        ax.hexbin(frame["prediction"], frame["score"], gridsize=30, mincnt=1, cmap="Purples")
-        bins = pd.cut(frame["prediction"], np.linspace(0, 1, 11), include_lowest=True)
-        trend = frame.groupby(bins, observed=True)[["prediction", "score"]].mean()
-        ax.plot(trend["prediction"], trend["score"], 'o-', color="orange", label="Observed mean per prediction bin")
-        ax.plot([0, 1], [0, 1], '--', color="gray")
-        ax.set(xlabel="Predicted S", ylabel="Observed S", xlim=(0, 1), ylim=(0, 1),
-               title=f"{display(version)} / {cohort} / all detectors")
-        ax.legend(fontsize=8)
-        fig.tight_layout()
-        fig.savefig(figure_dir / f"{cohort}_{version.replace(':', '_')}_predicted_vs_observed.pdf")
-        plt.close(fig)
+# One row per image and detector with one prediction column per method. Score, training-fold baseline and fold are
+# the same for every method, so they are stored once.
+rows = np.repeat(np.arange(len(images)), len(models))
+table = images.loc[rows, ["dataset", "image_id", "cohort"]].reset_index(drop=True).assign(
+    model=np.tile(models, len(images)), fold=fold_ids[rows], score=y.ravel(), baseline=baseline.ravel(),
+    **{name: predicted.ravel() for name, predicted in predictions.items()})
+table.round(6).to_csv(output_dir / "predictions.csv.gz", index=False, compression={"method": "gzip", "mtime": 0})
+if assessors:
+    # Fitted ridge assessors for frozen transfer. Per method, index 0 is the fit on all images and index k + 1 the
+    # fit without outer fold k; coefficients are in the units of the raw features (embeddings: the cached vectors).
+    np.savez(output_dir / "assessors.npz", models=np.array(models, dtype=str), **assessors)
+if gb_assessors:
+    # Fitted GB assessors, ignored by git. Per method, fits[0] is the fit on all images and fits[k + 1] the fit without
+    # outer fold k, each with one model per detector in the order of models (Ionescu also keeps its first stage).
+    dump(dict(models=list(models), **gb_assessors), output_dir / "assessors.joblib")
 
 print(f"Saved evaluation to {output_dir}")
 print("Intervals use paired image bootstraps conditional on the fitted predictions; calibration results are developmental.")
