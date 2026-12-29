@@ -59,6 +59,7 @@ parser.add_argument("--annotator", help="Annotator selected in the evaluator run
 parser.add_argument("--predictor", choices=("isotonic", "ridge", "rf", "gb"), default="gb", help="Predictor of the evaluator run")
 parser.add_argument("--bins", type=int, default=10, help="Quantile bins of each detector's predictions")
 parser.add_argument("--bootstrap", type=int, default=1000)
+parser.add_argument("--residual-baselines", nargs="+", help="Baselines to show alongside the rubric in the residual plot (default: all requested)")
 args = parser.parse_args()
 
 # Out-of-fold predictions written by evaluate_rubrics.py VERSIONS PROMPT --predictor PREDICTOR [--cv] [--annotator NAME],
@@ -69,6 +70,11 @@ run_name = "_".join([*leading, args.predictor]) + ("" if args.prompt_strategy ==
 run_name += "_cv" if args.partition == "locked_confirmation" else ""
 run_dir = annotator_figure_dir(results_dir(version, args.partition, args.prompt_strategy) / "predictive_power" / run_name, args.annotator)
 methods = [f"{v}:levels" if v.isdigit() else v for v in args.versions]
+rubrics = [method for method in methods if method.endswith(":levels")]
+baselines = [method for method in methods if method not in rubrics]
+if args.residual_baselines and not set(args.residual_baselines).issubset(baselines):
+    parser.error("--residual-baselines must be selected from the requested baselines")
+residual_methods = rubrics + (args.residual_baselines or baselines)
 predictions = pd.read_csv(run_dir / "predictions.csv.gz", dtype={"image_id": str}).melt(
     id_vars=["dataset", "image_id", "cohort", "model", "score"], value_vars=methods, var_name="version", value_name="prediction")
 name = f"calibration_{args.predictor}" + ("" if args.prompt_strategy == "zeroshot" else f"_{args.prompt_strategy}")
@@ -91,7 +97,6 @@ for cohort, cohort_frame in predictions.groupby("cohort"):
     if len(results) > 1:
         fig, ax = plt.subplots(figsize=(5.5, 5.5), layout="constrained")
         ax.plot([0, 1], [0, 1], linestyle="--", color="black", linewidth=1)
-        baselines = [method for method in results if not method.endswith(":levels")]
         for method, (_, overall, _) in results.items():
             rubric = method.endswith(":levels")
             index = 0 if rubric else baselines.index(method)
@@ -104,6 +109,29 @@ for cohort, cohort_frame in predictions.groupby("cohort"):
         fig.savefig(f"{stem}.pdf")
         fig.savefig(f"{stem}.png", dpi=160)
         plt.close(fig)
+
+    # Use the same pooled bins as the calibration curve. Positive residuals mean underprediction.
+    fig, ax = plt.subplots(figsize=(5.65, 4.2), layout="constrained")
+    ax.axhline(0, color="black", linestyle="--", linewidth=1)
+    for method in residual_methods:
+        overall = results[method][1]
+        rubric = method in rubrics
+        index = 0 if rubric else baselines.index(method)
+        ax.plot(overall["predicted"], overall["observed"] - overall["predicted"],
+                label="Rubric" if rubric and len(rubrics) == 1 else label(method),
+                marker="o" if rubric else baseline_markers[index % len(baseline_markers)], color=color if rubric else baseline_colors[index % len(baseline_colors)],
+                linewidth=2.2 if rubric else 1.5, markersize=7.5 if rubric else 6.5, markeredgecolor="white", markeredgewidth=0.8, zorder=3 if rubric else 2)
+    limit = max(0.05, 1.15 * np.abs(ax.dataLim.intervaly).max())
+    left, right = ax.dataLim.intervalx
+    ax.set(xlim=(min(0.30, left - 0.02), max(0.80, right + 0.02)), ylim=(-limit, limit),
+           xlabel="Mean predicted S", ylabel="Observed S − predicted S")
+    ax.grid(alpha=0.15)
+    ax.set_axisbelow(True)
+    fig.legend(loc="outside upper center", ncol=min(4, len(residual_methods)), fontsize=12, frameon=False, handlelength=1.1, handletextpad=0.3, columnspacing=0.8)
+    with plt.rc_context({"pdf.fonttype": 42}):
+        fig.savefig(f"{stem}_residuals.pdf")
+    fig.savefig(f"{stem}_residuals.png", dpi=160)
+    plt.close(fig)
 
     # Detector-level figures for the rubric: its curve over faint detector curves, and one panel per family.
     for method, (detector_bins, overall, _) in results.items():
