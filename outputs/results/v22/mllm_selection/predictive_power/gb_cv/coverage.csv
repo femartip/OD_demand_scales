@@ -1,0 +1,5 @@
+annotator,n_manifest,n_annotations,n_missing,n_valid,completed,empty,n_common
+qwen3.8-27b-q5,2000,2000,0,1990,1990,10,1986
+qwen3.8-27b-q5_t1,2000,2000,0,1987,1987,13,1986
+qwen3.5-397b-a17b-openrouter,2000,1999,1,1991,1991,8,1986
+claude-sonnet-5-5,2000,2000,0,1989,1991,9,1986
