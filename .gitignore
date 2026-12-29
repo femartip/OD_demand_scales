@@ -6,6 +6,8 @@ outputs/object_detection
 /outputs/analysis
 assessors.joblib
 
+paper
+
 .vscode
 data/datasets
 # Byte-compiled / optimized / DLL files
