@@ -130,11 +130,12 @@ for cohort, cohort_frame in predictions.groupby("cohort"):
     shown = coverages >= 0.5
     fig, ax = plt.subplots(figsize=(6.5, 5), layout="constrained")
     baselines = [method for method in methods if not method.endswith(":levels")]
+    rubrics = [method for method in methods if method.endswith(":levels")]
     for name in methods:
         rubric = name.endswith(":levels")
         index = 0 if rubric else baselines.index(name)
         style = dict(color=color if rubric else baseline_colors[index % len(baseline_colors)], linewidth=2.2 if rubric else 1.4,
-                     zorder=3 if rubric else 2, label=label(name))
+                     zorder=3 if rubric else 2, label="Rubric" if rubric and len(rubrics) == 1 else label(name))
         # Level bands would overlap even where paired differences are clear, so the figure shows estimates only;
         # paired intervals are in the comparisons table.
         ax.plot(coverages[shown], curves[name][0, shown], **style)
